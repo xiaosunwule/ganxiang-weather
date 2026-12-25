@@ -41,7 +41,7 @@ if (sessionId) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       keepalive: true,
-    }).catch(() => {});
+    }).then((response) => response.text()).catch(() => {});
   };
 
   send("tool_open", "tool", 0);
