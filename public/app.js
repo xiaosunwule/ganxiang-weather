@@ -53,7 +53,7 @@ const ASSISTANT_AVATAR = [
 
 function icon(name, className = '') {
   const body = ICONS[name] || ICONS.info;
-  return `<svg${className ? ` class="${className}"` : ''} viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
+  return `<svg class="ui-icon${className ? ` ${className}` : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
 }
 
 function escapeHtml(value) {

@@ -60,6 +60,15 @@ test("目录接口、健康检查与首页安全响应头", async () => {
     const html = await home.text();
     assert.match(html, /赣象卫士/);
     assert.match(html, /AI 生成/);
+
+    // Regression: every dynamic inline SVG icon must carry the base size and stroke rules.
+    // Two new icon contexts once rendered as giant black circles because bare SVGs default to 300×150 and black fill.
+    const appSource = await (await fetch(`${base}/app.js`)).text();
+    const cssSource = await (await fetch(`${base}/styles.css`)).text();
+    assert.match(appSource, /<svg class="ui-icon/);
+    assert.match(cssSource, /\.ui-icon\s*\{[^}]*width:\s*1em;[^}]*height:\s*1em;[^}]*fill:\s*none;[^}]*stroke:\s*currentColor;/s);
+    assert.match(cssSource, /\.overview-caveat svg\s*\{[^}]*width:\s*15px;[^}]*height:\s*15px;/s);
+    assert.match(cssSource, /\.answer-chip svg\s*\{[^}]*width:\s*14px;[^}]*height:\s*14px;/s);
   });
 });
 
