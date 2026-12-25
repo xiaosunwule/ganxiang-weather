@@ -17,3 +17,11 @@ services:
         value: 1
       - key: RATE_LIMIT_PER_MINUTE
         value: 80
+      - key: DATABASE_URL
+        sync: false
+      - key: RESEARCH_ADMIN_TOKEN
+        sync: false
+      - key: RESEARCH_OPEN
+        value: 1
+      - key: RESEARCH_COOKIE_SECURE
+        value: 1

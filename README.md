@@ -5,8 +5,9 @@
 面向江西公众的气象灾害科普智能问答助手：把预警信号翻译成听得懂的语言，告诉你**现在就这样做**、**这些事别做**，并生成可转发的行动卡。
 
 - **在线体验**：https://ganxiang-weather.onrender.com/
+- **参与匿名调研**：https://ganxiang-weather.onrender.com/research
 - **公开仓库**：https://github.com/xiaosunwule/ganxiang-weather
-- **技术栈**：原生 HTML / CSS / JavaScript + Node.js 内置模块；无第三方运行依赖、无数据库、无构建步骤
+- **技术栈**：原生 HTML / CSS / JavaScript + Node.js；主问答不依赖数据库；可选匿名调研模块使用 PostgreSQL
 
 ![首页](docs/screenshots/01-home-desktop.png)
 
@@ -19,6 +20,7 @@
 - **使用边界**：不接入实时天气、预报或预警数据；对实时问题明确说明查不到，并引导至官方渠道。
 - **易用与无障碍**：桌面与手机适配，大字模式、浏览器朗读、一键复制、键盘操作。
 - **双模式**：未配置模型密钥时使用本地知识库；配置 OpenAI 兼容大模型后使用检索增强生成，并在上游失败时自动降级到本地知识库。
+- **匿名用户调研（可选）**：`/research` 提供知情同意、前后测、随机分组（工具组/静态阅读组）、SUS 与边界理解问卷；研究者通过受口令保护的后台查看汇总和导出匿名 CSV。
 
 ![暴雨红色预警问答](docs/screenshots/03-chat-rainstorm-red-desktop.png)
 
@@ -32,12 +34,22 @@
 
 免费实例闲置约 15 分钟后会休眠，下一次访问约需 30–60 秒唤醒，之后可正常使用。它不依赖任何人的个人电脑；如用于正式调研或长期服务，可升级托管实例或迁移到其他 Node.js 托管平台。
 
+## 匿名调研模式
+
+- 参与者入口：<https://ganxiang-weather.onrender.com/research>（首页页脚也有“参与匿名调研”链接）。
+- 研究管理看板：`/admin/research`，需要部署时设置的 `RESEARCH_ADMIN_TOKEN` 口令登录；不在公开导航中展示。
+- 流程：知情同意 → 前测 10 题 → 系统随机分配到工具组（使用赣象卫士）或静态阅读组 → 后测相同的 10 题 → 来源/边界、SUS、信任与转发意愿 → 匿名背景信息。
+- 只对明确同意的研究参与者记录答案、用时和匿名操作事件；不保存姓名、手机号、微信号、精确住址或用户在赣象卫士里的对话原文。调研记录存储在私有 PostgreSQL 数据库中，不写入公开仓库。
+- 未配置 `DATABASE_URL`、`pg` 依赖不可用或未导入私有题库时，主问答仍可运行，调研页面会提示暂未开放。
+- 题库、标准答案和管理口令都不在公开仓库中；它们由部署者在私有环境配置。`RESEARCH_OPEN=0` 可关闭新一轮答卷入口，`RESEARCH_COOKIE_SECURE=1` 应用于 HTTPS 部署。
+
 ## 本地运行
 
-要求 Node.js 20 或更高版本，运行时不需安装第三方依赖。
+要求 Node.js 20 或更高版本。首次运行先安装依赖（调研模块使用 `pg`）：
 
 ```powershell
 cd ganxiang-weather
+npm install --omit=dev --no-audit --no-fund
 npm start
 ```
 
@@ -57,6 +69,10 @@ Windows 也可以直接双击 `start.bat`。启动后打开 <http://127.0.0.1:87
 | `LLM_THINKING` | `disabled` | 仅对 DeepSeek 官方域名生效，关闭可减少延迟 |
 | `RATE_LIMIT_PER_MINUTE` | `50` | 每个 IP 每分钟问答请求上限；设为 `0` 关闭 |
 | `TRUST_PROXY` | 空 | 仅在可信反向代理后设置为 `1`，按真实客户端 IP 限流 |
+| `DATABASE_URL` | 空 | 可选匿名调研的 PostgreSQL 连接串；留空时调研不可用，主产品正常 |
+| `RESEARCH_ADMIN_TOKEN` | 空 | 研究管理看板口令；至少 16 个字符，只放在服务端环境变量中 |
+| `RESEARCH_OPEN` | 未设置为 `0` 时开放 | 设为 `0` 关闭新的匿名调研答卷入口 |
+| `RESEARCH_COOKIE_SECURE` | 空 | HTTPS 部署建议设为 `1`，管理会话 Cookie 仅通过 HTTPS 发送 |
 
 ## 测试
 
@@ -64,7 +80,7 @@ Windows 也可以直接双击 `start.bat`。启动后打开 <http://127.0.0.1:87
 npm test
 ```
 
-当前包含 20 个 Node.js 自动化测试，覆盖知识库结构、检索、问句理解、本地回答、实时护栏、拒答、API 校验、限流、路径安全、大模型模拟与降级，以及行动卡数据层。另用真实 Chrome 验证了桌面、手机和公网地址下的问答、来源、行动卡及导出流程。
+当前包含 24 个 Node.js 自动化测试，覆盖知识库结构、检索、问句理解、本地回答、实时护栏、拒答、API 校验、限流、路径安全、大模型模拟与降级、行动卡数据层，以及匿名调研的同意与分组、前后测、事件权限、管理登录、汇总与 CSV 导出。另用真实 Chrome 验证了桌面、手机和公网地址下的问答、来源、行动卡及导出流程，并实测匿名调研完整流程。
 
 ## 数据来源与边界
 
@@ -82,7 +98,8 @@ ganxiang-weather/
 │   ├── text.js               # 文本归一、分词与同义词扩展
 │   ├── retrieval.js          # 知识切片、BM25 检索、引用解析
 │   ├── planner.js            # 问句理解、本地回答、实时护栏
-│   └── llm.js                # 可选大模型客户端、提示词与输出解析
+│   ├── llm.js                # 可选大模型客户端、提示词与输出解析
+│   └── research/             # 匿名调研服务、PostgreSQL 存储、分析、路由
 ├── data/
 │   ├── hazards.json          # 18 个主题、52 个分级信号
 │   ├── faqs.json             # 23 条专题问答
@@ -94,14 +111,18 @@ ganxiang-weather/
 │   ├── app.js
 │   ├── action-card.js        # 行动卡数据层
 │   ├── action-card-image.js  # 本地 Canvas PNG 导出
+│   ├── research.*            # 匿名调研页面、样式与前端流程
+│   ├── research-admin.*      # 受口令保护的研究看板
+│   ├── research-bridge.js    # 仅研究链接下记录匿名操作事件
 │   └── favicon.svg
-├── test/                     # 20 个自动化测试
+├── test/                     # 24 个自动化测试
 ├── docs/screenshots/         # 页面截图
 ├── start.bat                 # Windows 启动脚本
 ├── .env.example
 ├── .node-version
 ├── render.yaml               # Render 部署配置
-└── package.json
+├── package.json
+└── package-lock.json
 ```
 
 ## 部署
@@ -111,6 +132,8 @@ ganxiang-weather/
 `https://ganxiang-weather.onrender.com/api/health`
 
 如部署到其他平台，只需 Node.js 20+、设置 `HOST=0.0.0.0` 与平台提供的 `PORT`，用 `node server.js` 启动即可；在可信反向代理后可设置 `TRUST_PROXY=1`。
+
+如启用匿名调研，还需提供 PostgreSQL 持久化数据库并设置 `DATABASE_URL`、`RESEARCH_ADMIN_TOKEN` 与 `RESEARCH_COOKIE_SECURE=1`，再由部署者将私有题库导入数据库。Render 免费 PostgreSQL 会有到期时间，正式收集前请在 Render Dashboard 核对其有效期，并定期在后台导出匿名 CSV 留档。
 
 ## 免责声明
 

@@ -14,6 +14,9 @@ import {
   followupsFor,
 } from "./lib/planner.js";
 import { getLLMConfig, askLLM, LLMError } from "./lib/llm.js";
+import { createResearchRouter } from "./lib/research/router.js";
+import { createResearchService } from "./lib/research/service.js";
+import { createPostgresResearchStore } from "./lib/research/store.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -144,8 +147,8 @@ function sendJson(res, status, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function sendText(res, status, text, contentType = "text/plain; charset=utf-8") {
-  res.writeHead(status, { ...securityHeaders(contentType), "Cache-Control": "no-store" });
+function sendText(res, status, text, contentType = "text/plain; charset=utf-8", extraHeaders = {}) {
+  res.writeHead(status, { ...securityHeaders(contentType), "Cache-Control": "no-store", ...extraHeaders });
   res.end(text);
 }
 
@@ -245,12 +248,13 @@ function modelPublicInfo(config) {
   };
 }
 
-export function createApp({ data = getData(), config = getLLMConfig(), rateLimit = 50, logger = console } = {}) {
+export function createApp({ data = getData(), config = getLLMConfig(), rateLimit = 50, logger = console, researchService = null } = {}) {
   const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs });
   const index = new BM25Index(docs);
   const defaultCity = data.cities[0];
   const requestBuckets = new Map();
   const stats = knowledgeStats(data);
+  const researchRouter = createResearchRouter({ service: researchService, readJsonBody, sendJson, sendText, logger });
 
   function allowByRateLimit(req) {
     if (!rateLimit || rateLimit <= 0) return true;
@@ -465,6 +469,8 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       return;
     }
 
+    if (await researchRouter(req, res, url)) return;
+
     if (url.pathname === "/api/ask") {
       if (req.method !== "POST") {
         sendJson(res, 405, { error: { code: "method_not_allowed", message: "请使用 POST。" } }, { Allow: "POST" });
@@ -497,6 +503,8 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       return;
     }
     if (pathname === "/") pathname = "/index.html";
+    if (pathname === "/research" || pathname === "/research/") pathname = "/research.html";
+    if (pathname === "/admin/research" || pathname === "/admin/research/") pathname = "/research-admin.html";
     if (pathname.includes("\0") || pathname.includes("..") || pathname.includes("\\")) {
       sendText(res, 400, "Bad Request");
       return;
@@ -544,7 +552,31 @@ async function main() {
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT) || 8787;
   const rateLimit = Number(process.env.RATE_LIMIT_PER_MINUTE) || 50;
-  const { server, stats } = createApp({ config, rateLimit });
+  let researchService = null;
+  if (process.env.DATABASE_URL) {
+    try {
+      const ssl = process.env.RESEARCH_DATABASE_SSL === "disable"
+        ? false
+        : process.env.RESEARCH_DATABASE_SSL === "require"
+          ? { rejectUnauthorized: false }
+          : undefined;
+      const store = createPostgresResearchStore({ connectionString: process.env.DATABASE_URL, ssl });
+      researchService = createResearchService({
+        store,
+        adminToken: process.env.RESEARCH_ADMIN_TOKEN || "",
+        open: process.env.RESEARCH_OPEN !== "0",
+        logger: console,
+      });
+      await researchService.init();
+      console.log("  匿名调研：存储已就绪");
+    } catch (error) {
+      console.warn(`  匿名调研未启用：${error.message}`);
+      researchService = null;
+    }
+  } else {
+    console.log("  匿名调研：未配置（设置 DATABASE_URL 后启用）");
+  }
+  const { server, stats } = createApp({ config, rateLimit, researchService });
   server.listen(port, host, () => {
     console.log("");
     console.log("  赣象卫士 · 气象灾害科普智能问答助手");
@@ -559,7 +591,13 @@ async function main() {
     else console.error("服务启动失败：", error.message);
     process.exitCode = 1;
   });
-  const shutdown = () => server.close(() => process.exit(0));
+  const shutdown = () => server.close(async () => {
+    try {
+      await researchService?.close?.();
+    } finally {
+      process.exit(0);
+    }
+  });
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }

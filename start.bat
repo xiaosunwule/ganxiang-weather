@@ -11,6 +11,17 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if not exist "node_modules\pg\package.json" (
+  echo.
+  echo 首次运行，正在安装运行依赖...
+  call npm install --omit=dev --no-audit --no-fund
+  if errorlevel 1 (
+    echo 依赖安装失败，请检查网络后重试。
+    pause
+    exit /b 1
+  )
+)
+
 echo.
 echo 正在启动 赣象卫士 · 气象灾害科普智能问答助手
 echo 请用浏览器打开：http://127.0.0.1:8787
