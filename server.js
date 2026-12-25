@@ -1,0 +1,573 @@
+#!/usr/bin/env node
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import crypto from "node:crypto";
+
+import { compact, safeText } from "./lib/text.js";
+import { buildDocuments, BM25Index, toPromptContext, resolveCitations } from "./lib/retrieval.js";
+import {
+  analyzeQuery,
+  buildLocalAnswer,
+  normalizeLLMAnswer,
+  followupsFor,
+} from "./lib/planner.js";
+import { getLLMConfig, askLLM, LLMError } from "./lib/llm.js";
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(ROOT, "public");
+const DATA_DIR = path.join(ROOT, "data");
+
+function loadDotEnv(filePath = path.join(ROOT, ".env")) {
+  if (!fs.existsSync(filePath)) return;
+  let text = "";
+  try {
+    text = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return;
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const match = line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!match) continue;
+    const key = match[1];
+    let value = match[2].trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+function loadJson(name) {
+  return JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), "utf8"));
+}
+
+function getData() {
+  const hazards = loadJson("hazards.json");
+  const cities = loadJson("cities.json");
+  const faqs = loadJson("faqs.json");
+  const sources = loadJson("sources.json");
+  return {
+    hazards,
+    cities,
+    faqs,
+    sources,
+    hazardById: new Map(hazards.map((h) => [h.id, h])),
+    faqById: new Map(faqs.map((f) => [f.id, f])),
+    sourceById: new Map(sources.map((s) => [s.id, s])),
+  };
+}
+
+const OFFICIAL_CHANNELS = [
+  {
+    name: "中国气象局 · 气象预警",
+    url: "https://weather.cma.cn/web/alarm/map.html",
+    note: "全国预警地图，可按地区查看当前预警",
+  },
+  {
+    name: "江西省气象局",
+    url: "http://jx.cma.gov.cn/",
+    note: "江西气象部门官方发布与本地防御指南",
+  },
+  {
+    name: "国家预警信息发布中心",
+    url: "https://www.12379.cn/",
+    note: "国家突发事件预警信息发布平台",
+  },
+  {
+    name: "应急管理部",
+    url: "https://www.mem.gov.cn/",
+    note: "汛期、台风、地质灾害等应急避险科普",
+  },
+];
+
+const FEATURED_QUESTIONS = [
+  { text: "暴雨红色预警，我该怎么做？", label: "暴雨红色预警", hint: "最高级别怎么避险", icon: "rain" },
+  { text: "什么是强对流天气？", label: "认识强对流", hint: "为什么来得又快又猛", icon: "storm" },
+  { text: "打雷时在户外怎么办？", label: "雷电避险", hint: "树下、亭子里都不安全", icon: "bolt" },
+  { text: "寒潮来了要准备什么？", label: "寒潮防御", hint: "保暖、防冻、防中毒", icon: "snow" },
+  { text: "江西不沿海，为什么还要防台风？", label: "台风影响江西", hint: "不只看登陆点", icon: "typhoon" },
+  { text: "南昌常见的灾害有哪些？", label: "本地风险", hint: "看看你所在的城市", icon: "pin" },
+];
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
+  ".woff2": "font/woff2",
+};
+
+function securityHeaders(contentType = "") {
+  return {
+    "Content-Type": contentType,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self'",
+      "img-src 'self' data:",
+      "font-src 'self'",
+      "connect-src 'self'",
+      "media-src 'self'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'self'",
+      "frame-ancestors 'none'",
+    ].join("; "),
+  };
+}
+
+function sendJson(res, status, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    ...securityHeaders("application/json; charset=utf-8"),
+    "Cache-Control": "no-store",
+    "Content-Length": Buffer.byteLength(body),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+function sendText(res, status, text, contentType = "text/plain; charset=utf-8") {
+  res.writeHead(status, { ...securityHeaders(contentType), "Cache-Control": "no-store" });
+  res.end(text);
+}
+
+function readJsonBody(req, limit = 32768) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let failed = false;
+    req.on("data", (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > limit) {
+        failed = true;
+        chunks.length = 0;
+        const error = new Error("请求体过大");
+        error.statusCode = 413;
+        error.code = "payload_too_large";
+        reject(error);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (failed) return;
+      try {
+        const text = Buffer.concat(chunks).toString("utf8").trim();
+        resolve(text ? JSON.parse(text) : {});
+      } catch {
+        const error = new Error("请求体不是合法 JSON");
+        error.statusCode = 400;
+        error.code = "invalid_json";
+        reject(error);
+      }
+    });
+    req.on("error", (error) => {
+      if (failed) return;
+      error.statusCode ||= 400;
+      reject(error);
+    });
+  });
+}
+
+function sanitizeHistory(history) {
+  if (!Array.isArray(history)) return [];
+  const out = [];
+  for (const item of history.slice(-8)) {
+    if (!item || !["user", "assistant"].includes(item.role)) continue;
+    const content = safeText(item.content, 900).replace(/\s+/g, " ").trim();
+    if (content) out.push({ role: item.role, content });
+  }
+  return out;
+}
+
+/**
+ * 极短的追问（“那橙色呢”“孩子呢”）会把上一个用户问题带进来检索；
+ * 如果当前问题本身已经包含灾害或等级信息，优先按当前问题理解。
+ */
+export function contextualizeQuestion(question, history) {
+  const previousUser = [...history].reverse().find((item) => item.role === "user")?.content;
+  if (!previousUser) return question;
+  const q = compact(question);
+  const isFollowUp = q.length <= 12 || /^(?:那|那么|这|它|还有|如果|再|然后|换成|要是|可是|但是)/.test(q);
+  if (!isFollowUp) return question;
+  const alreadySpecific = /(?:暴雨|雷电|高温|寒潮|台风|大风|大雾|冰雹|强对流)/.test(q);
+  if (alreadySpecific) return question;
+  return `${previousUser} ${question}`;
+}
+
+function makeIntent(analysis) {
+  if (analysis.realtime) return { type: "faq", faqId: "official-channels", guardrail: true };
+  if (analysis.faqId) return { type: "faq", faqId: analysis.faqId };
+  if (analysis.primaryHazard) return { type: "hazard", hazardId: analysis.primaryHazard.id };
+  if (analysis.city) return { type: "city", cityId: analysis.city.id };
+  return { type: "fallback" };
+}
+
+function knowledgeStats(data) {
+  return {
+    hazards: data.hazards.length,
+    levels: data.hazards.reduce((sum, h) => sum + h.levels.length, 0),
+    faqs: data.faqs.length,
+    cities: data.cities.length,
+    sources: data.sources.length,
+    documents: data.hazards.reduce((sum, h) => sum + 1 + h.levels.length, 0) + data.faqs.length,
+  };
+}
+
+function modelPublicInfo(config) {
+  return {
+    type: config.enabled ? "llm_rag" : "local",
+    label: config.enabled ? "大模型 + 知识库" : "本地知识库问答",
+    model: config.enabled ? config.model : null,
+    provider: config.enabled ? "OpenAI 兼容接口" : null,
+    note: config.enabled
+      ? "回答由大模型结合知识库生成，服务端保管密钥；仍不接入实时天气数据。"
+      : "未配置大模型密钥，当前使用经过整理的结构化知识卡回答；仍可展示完整问答、引用与避险卡。",
+  };
+}
+
+export function createApp({ data = getData(), config = getLLMConfig(), rateLimit = 50, logger = console } = {}) {
+  const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs });
+  const index = new BM25Index(docs);
+  const defaultCity = data.cities[0];
+  const requestBuckets = new Map();
+  const stats = knowledgeStats(data);
+
+  function allowByRateLimit(req) {
+    if (!rateLimit || rateLimit <= 0) return true;
+    const forwarded = process.env.TRUST_PROXY === "1" ? String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() : "";
+    const ip = forwarded || req.socket.remoteAddress || "unknown";
+    const now = Date.now();
+    const recent = (requestBuckets.get(ip) || []).filter((time) => now - time < 60000);
+    if (recent.length >= rateLimit) {
+      requestBuckets.set(ip, recent);
+      return false;
+    }
+    recent.push(now);
+    requestBuckets.set(ip, recent);
+    if (requestBuckets.size > 5000) {
+      for (const [key, times] of requestBuckets) {
+        if (!times.length || now - times[times.length - 1] > 60000) requestBuckets.delete(key);
+      }
+    }
+    return true;
+  }
+
+  async function handleAsk(req, res) {
+    if (!allowByRateLimit(req)) {
+      sendJson(res, 429, {
+        error: { code: "rate_limited", message: "提问太快了，请稍等一分钟再试。" },
+      });
+      return;
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      sendJson(res, error.statusCode || 400, {
+        error: { code: error.code || "bad_request", message: error.message || "请求无效" },
+      });
+      return;
+    }
+
+    if (typeof body.question !== "string" || !body.question.trim()) {
+      sendJson(res, 400, { error: { code: "empty_question", message: "请先输入你想问的问题。" } });
+      return;
+    }
+    const question = safeText(body.question, 400).replace(/\s+/g, " ").trim();
+    if (question.length > 300) {
+      sendJson(res, 400, { error: { code: "question_too_long", message: "问题太长啦，请控制在 300 字以内。" } });
+      return;
+    }
+    const history = sanitizeHistory(body.history);
+    const selectedCity = data.cities.find((c) => c.id === body.city) || defaultCity;
+    const effectiveQuestion = contextualizeQuestion(question, history);
+    const analysis = analyzeQuery(effectiveQuestion, { hazards: data.hazards, cities: data.cities });
+    const contextCity = analysis.city || selectedCity;
+    const intent = makeIntent(analysis);
+
+    const retrieved = index.search(effectiveQuestion, {
+      limit: 6,
+      hazardIds: analysis.hazardIds,
+      level: analysis.level,
+      boost: true,
+    });
+
+    const local = buildLocalAnswer({
+      analysis,
+      intent,
+      docs: retrieved,
+      ctx: {
+        ...data,
+        defaultCity: contextCity,
+      },
+    });
+    // FAQ 没有明确提到预警时，不硬贴一个预警颜色标签。
+    if (intent.type === "faq" && !analysis.level && !/预警|警报|信号/.test(compact(question))) {
+      local.answer.signal = null;
+    }
+
+    const baseMeta = {
+      intent: intent.type,
+      faqId: intent.faqId || null,
+      hazardId: intent.hazardId || analysis.primaryHazard?.id || null,
+      guardrail: Boolean(intent.guardrail),
+      question: question.slice(0, 300),
+      effectiveQuestion: effectiveQuestion.slice(0, 600),
+      retrieved: local.grounding.docs,
+      topScore: local.grounding.topScore,
+      timestamp: new Date().toISOString(),
+    };
+
+    if (intent.guardrail) {
+      sendJson(res, 200, {
+        mode: "guardrail",
+        modeLabel: "实时信息护栏 · 本地知识库",
+        aiGenerated: false,
+        answer: local.answer,
+        citations: local.citations,
+        followups: local.followups,
+        meta: { ...baseMeta, model: null },
+      });
+      return;
+    }
+
+    if (config.enabled && intent.type !== "fallback") {
+      const startedAt = Date.now();
+      try {
+        const result = await askLLM({
+          config,
+          question,
+          effectiveQuestion,
+          city: contextCity,
+          context: toPromptContext(retrieved),
+          history,
+        });
+        const allowedSources = new Set(retrieved.flatMap((doc) => doc.sourceRefs));
+        for (const citation of local.citations) allowedSources.add(citation.id);
+        const normalized = normalizeLLMAnswer(result.raw, {
+          allowedSources,
+          fallbackAnswer: local.answer,
+          signal: local.answer.signal,
+        });
+        const chosenIds = normalized.citations.length ? normalized.citations : local.citations.map((c) => c.id);
+        const citations = resolveCitations(chosenIds, data.sources, docs);
+        delete normalized.citations;
+        sendJson(res, 200, {
+          mode: "llm",
+          modeLabel: "大模型 + 知识库",
+          aiGenerated: true,
+          answer: normalized,
+          citations: citations.length ? citations : local.citations,
+          followups: local.followups,
+          meta: {
+            ...baseMeta,
+            model: result.model,
+            usage: result.usage,
+            elapsedMs: Date.now() - startedAt,
+          },
+        });
+        logger.info?.(`[ask] mode=llm intent=${intent.type} ms=${Date.now() - startedAt}`);
+        return;
+      } catch (error) {
+        const code = error instanceof LLMError ? error.code : "unexpected_error";
+        const safeMessage = error instanceof LLMError ? error.message : "大模型服务异常";
+        logger.warn?.(`[ask] llm fallback code=${code} status=${error?.status || 0}`);
+        const fallbackAnswer = {
+          ...local.answer,
+          notice: `${local.answer.notice ? `${local.answer.notice} ` : ""}大模型服务暂时不可用，已自动切换为本地知识库回答。`.trim(),
+        };
+        sendJson(res, 200, {
+          mode: "llm_fallback",
+          modeLabel: "本地知识库问答 · 大模型不可用",
+          aiGenerated: false,
+          answer: fallbackAnswer,
+          citations: local.citations,
+          followups: local.followups,
+          meta: { ...baseMeta, model: config.model, fallback: true, errorCode: code, errorMessage: safeMessage },
+        });
+        return;
+      }
+    }
+
+    logger.info?.(`[ask] mode=local intent=${intent.type}`);
+    sendJson(res, 200, {
+      mode: "local",
+      modeLabel: "本地知识库问答",
+      aiGenerated: false,
+      answer: local.answer,
+      citations: local.citations,
+      followups: local.followups,
+      meta: { ...baseMeta, model: null },
+    });
+  }
+
+  async function handler(req, res) {
+    let url;
+    try {
+      url = new URL(req.url, "http://localhost");
+    } catch {
+      sendJson(res, 400, { error: { code: "bad_url", message: "请求地址无效" } });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/health") {
+      sendJson(res, 200, {
+        ok: true,
+        service: "ganxiang-weather",
+        version: "1.0.0",
+        time: new Date().toISOString(),
+        mode: modelPublicInfo(config),
+        knowledge: stats,
+      });
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/catalog") {
+      sendJson(res, 200, {
+        mode: modelPublicInfo(config),
+        cityDefault: defaultCity.id,
+        cities: data.cities,
+        hazards: data.hazards,
+        sources: data.sources,
+        stats,
+        officialChannels: OFFICIAL_CHANNELS,
+        featuredQuestions: FEATURED_QUESTIONS,
+        emergencyNumbers: [
+          { number: "110", label: "报警/紧急求助" },
+          { number: "119", label: "火警/消防救援" },
+          { number: "120", label: "医疗急救" },
+          { number: "122", label: "交通事故报警" },
+        ],
+        disclaimer: "赣象卫士提供气象灾害科普和避险建议，不接入实时天气数据，不替代当地气象台、政府部门的正式预警和应急指令。",
+        aiLabel: "部分 AI 生成 · 知识库内容请以原始权威来源核对",
+      });
+      return;
+    }
+
+    if (url.pathname === "/api/ask") {
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: { code: "method_not_allowed", message: "请使用 POST。" } }, { Allow: "POST" });
+        return;
+      }
+      const contentType = String(req.headers["content-type"] || "");
+      if (!contentType.toLowerCase().includes("application/json")) {
+        sendJson(res, 415, { error: { code: "unsupported_media_type", message: "请求体必须是 application/json。" } });
+        return;
+      }
+      await handleAsk(req, res);
+      return;
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      sendJson(res, 404, { error: { code: "not_found", message: "接口不存在。" } });
+      return;
+    }
+
+    if (!["GET", "HEAD"].includes(req.method)) {
+      sendText(res, 405, "Method Not Allowed");
+      return;
+    }
+
+    let pathname;
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch {
+      sendText(res, 400, "Bad Request");
+      return;
+    }
+    if (pathname === "/") pathname = "/index.html";
+    if (pathname.includes("\0") || pathname.includes("..") || pathname.includes("\\")) {
+      sendText(res, 400, "Bad Request");
+      return;
+    }
+    const absolute = path.resolve(PUBLIC_DIR, `.${pathname}`);
+    if (absolute !== PUBLIC_DIR && !absolute.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
+      sendText(res, 403, "Forbidden");
+      return;
+    }
+    fs.stat(absolute, (error, stat) => {
+      if (error || !stat.isFile()) {
+        sendText(res, 404, "Not Found");
+        return;
+      }
+      const ext = path.extname(absolute).toLowerCase();
+      const headers = {
+        ...securityHeaders(MIME_TYPES[ext] || "application/octet-stream"),
+        "Content-Length": stat.size,
+        "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300",
+      };
+      res.writeHead(200, headers);
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      fs.createReadStream(absolute).pipe(res);
+    });
+  }
+
+  const server = http.createServer((req, res) => {
+    handler(req, res).catch((error) => {
+      logger.error?.("[server] unhandled error", error?.message || error);
+      if (!res.headersSent) sendJson(res, 500, { error: { code: "internal_error", message: "服务暂时开小差了，请稍后再试。" } });
+      else res.destroy();
+    });
+  });
+  server.requestTimeout = 45000;
+  server.headersTimeout = 15000;
+  return { server, data, docs, index, config, stats };
+}
+
+async function main() {
+  loadDotEnv();
+  const config = getLLMConfig();
+  const host = process.env.HOST || "127.0.0.1";
+  const port = Number(process.env.PORT) || 8787;
+  const rateLimit = Number(process.env.RATE_LIMIT_PER_MINUTE) || 50;
+  const { server, stats } = createApp({ config, rateLimit });
+  server.listen(port, host, () => {
+    console.log("");
+    console.log("  赣象卫士 · 气象灾害科普智能问答助手");
+    console.log(`  本地访问：http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`);
+    console.log(`  回答模式：${config.enabled ? `大模型 + 知识库（${config.model}）` : "本地知识库问答（未配置 LLM_API_KEY）"}`);
+    console.log(`  知识库：${stats.hazards} 类灾害 / ${stats.levels} 个分级信号 / ${stats.faqs} 条专题 / ${stats.sources} 个权威来源`);
+    console.log("  按 Ctrl+C 停止服务");
+    console.log("");
+  });
+  server.on("error", (error) => {
+    if (error.code === "EADDRINUSE") console.error(`端口 ${port} 已被占用，请设置其他 PORT，或关闭占用该端口的程序。`);
+    else console.error("服务启动失败：", error.message);
+    process.exitCode = 1;
+  });
+  const shutdown = () => server.close(() => process.exit(0));
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (isMain) {
+  main().catch((error) => {
+    console.error("启动失败：", error);
+    process.exitCode = 1;
+  });
+}

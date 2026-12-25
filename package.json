@@ -1,0 +1,15 @@
+{
+  "name": "ganxiang-weather",
+  "version": "1.0.0",
+  "description": "赣象卫士：面向江西公众的气象灾害科普智能问答助手（RAG + 可选的 OpenAI 兼容大模型）",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test"
+  }
+}

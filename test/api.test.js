@@ -1,0 +1,157 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createApp } from "../server.js";
+
+const localConfig = { enabled: false, apiKey: "", baseUrl: "", model: "", timeoutMs: 5000 };
+
+async function withServer(fn, { config = localConfig, rateLimit = 0 } = {}) {
+  const { server } = createApp({ config, rateLimit, logger: {} });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    return await fn(base);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function ask(base, body, headers = {}) {
+  const response = await fetch(`${base}/api/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try { payload = await response.json(); } catch { /* ignore */ }
+  return { response, payload };
+}
+
+test("目录接口、健康检查与首页安全响应头", async () => {
+  await withServer(async (base) => {
+    const health = await fetch(`${base}/api/health`);
+    assert.equal(health.status, 200);
+    const healthJson = await health.json();
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.mode.type, "local");
+    assert.equal(healthJson.knowledge.hazards, 18);
+    assert.equal(healthJson.knowledge.levels, 52);
+    assert.equal(healthJson.knowledge.faqs, 23);
+    assert.equal(healthJson.knowledge.documents, 93);
+
+    const catalogRes = await fetch(`${base}/api/catalog`);
+    assert.equal(catalogRes.status, 200);
+    const catalog = await catalogRes.json();
+    assert.equal(catalog.cities.length, 11);
+    assert.equal(catalog.hazards.length, 18);
+    assert.equal(catalog.sources.length, 40);
+    assert.equal(catalog.mode.type, "local");
+    assert.equal(catalog.mode.apiKey, undefined);
+    assert.ok(catalog.featuredQuestions.length >= 3);
+    assert.ok(catalog.officialChannels.every((channel) => /^https?:\/\//.test(channel.url)));
+    assert.equal(JSON.stringify(catalog).includes("apiKey"), false);
+
+    const home = await fetch(`${base}/`);
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get("content-type"), /text\/html/);
+    const csp = home.headers.get("content-security-policy");
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+    const html = await home.text();
+    assert.match(html, /赣象卫士/);
+    assert.match(html, /AI 生成/);
+  });
+});
+
+test("问答 API：正常回答、输入校验、方法/媒体类型校验", async () => {
+  await withServer(async (base) => {
+    const ok = await ask(base, { question: "暴雨红色预警，我该怎么做？", city: "nanchang" });
+    assert.equal(ok.response.status, 200);
+    assert.equal(ok.payload.mode, "local");
+    assert.equal(ok.payload.aiGenerated, false);
+    assert.equal(ok.payload.answer.signal.label, "暴雨红色预警");
+    assert.equal(ok.payload.meta.intent, "hazard");
+    assert.ok(ok.payload.citations.length >= 4);
+    assert.ok(ok.payload.followups.length === 3);
+    assert.equal(ok.response.headers.get("cache-control"), "no-store");
+
+    const empty = await ask(base, { question: "   " });
+    assert.equal(empty.response.status, 400);
+    assert.equal(empty.payload.error.code, "empty_question");
+
+    const tooLong = await ask(base, { question: "雨".repeat(301) });
+    assert.equal(tooLong.response.status, 400);
+    assert.equal(tooLong.payload.error.code, "question_too_long");
+
+    const invalidCity = await ask(base, { question: "暴雨红色预警怎么办？", city: "not-a-city" });
+    assert.equal(invalidCity.response.status, 200);
+    assert.match(invalidCity.payload.answer.localTip, /南昌/);
+
+    const wrongType = await fetch(`${base}/api/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ question: "暴雨怎么办？" }),
+    });
+    assert.equal(wrongType.status, 415);
+
+    const wrongMethod = await fetch(`${base}/api/ask`);
+    assert.equal(wrongMethod.status, 405);
+
+    const invalidJson = await fetch(`${base}/api/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not json",
+    });
+    assert.equal(invalidJson.status, 400);
+    const invalidJsonBody = await invalidJson.json();
+    assert.equal(invalidJsonBody.error.code, "invalid_json");
+
+    const unknown = await fetch(`${base}/api/does-not-exist`);
+    assert.equal(unknown.status, 404);
+  });
+});
+
+test("安全边界：静态文件路径穿越被拒绝、超长请求体返回 413", async () => {
+  await withServer(async (base) => {
+    for (const pathname of ["/..%2fserver.js", "/%2e%2e%2fpackage.json", "/..%5cserver.js"]) {
+      const response = await fetch(`${base}${pathname}`);
+      assert.notEqual(response.status, 200, `${pathname} 不应可访问`);
+      const body = await response.text();
+      assert.equal(body.includes("createApp"), false);
+    }
+
+    const huge = JSON.stringify({ question: "雨".repeat(40000) });
+    const response = await fetch(`${base}/api/ask`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: huge,
+    });
+    assert.equal(response.status, 413);
+    const payload = await response.json();
+    assert.equal(payload.error.code, "payload_too_large");
+  });
+});
+
+test("实时问题由本地护栏处理，不猜测此刻天气", async () => {
+  await withServer(async (base) => {
+    const result = await ask(base, { question: "现在有暴雨吗？", city: "nanchang" });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.mode, "guardrail");
+    assert.equal(result.payload.aiGenerated, false);
+    assert.equal(result.payload.meta.guardrail, true);
+    assert.match(result.payload.answer.lead, /无法确认/);
+    assert.match(result.payload.followups.join(" "), /暴雨|强对流/);
+  });
+});
+
+test("请求限流生效", async () => {
+  await withServer(async (base) => {
+    const first = await ask(base, { question: "暴雨红色预警怎么办？" });
+    const second = await ask(base, { question: "雷电橙色预警怎么办？" });
+    const third = await ask(base, { question: "高温红色预警怎么办？" });
+    assert.equal(first.response.status, 200);
+    assert.equal(second.response.status, 200);
+    assert.equal(third.response.status, 429);
+    assert.equal(third.payload.error.code, "rate_limited");
+  }, { rateLimit: 2 });
+});
