@@ -153,6 +153,31 @@ test("实时问题由本地护栏处理，不猜测此刻天气", async () => {
   });
 });
 
+test("天气预报类问题说明能力边界并返回可点击官方链接，而不是城市风险清单", async () => {
+  await withServer(async (base) => {
+    const result = await ask(base, { question: "明天是什么天气？", city: "nanchang" });
+    assert.equal(result.response.status, 200);
+    assert.equal(result.payload.mode, "guardrail");
+    assert.equal(result.payload.aiGenerated, false);
+    assert.equal(result.payload.meta.guardrail, true);
+    assert.equal(result.payload.meta.weatherLookupType, "forecast");
+    assert.equal(result.payload.meta.weatherLookupLabel, "天气预报查询");
+    assert.match(result.payload.answer.headline, /天气预报我查不到/);
+    assert.doesNotMatch(result.payload.answer.headline, /天气风险清单/);
+    assert.match(result.payload.answer.lead, /你问的是天气预报查询/);
+    assert.match(result.payload.answer.lead, /无法确认/);
+    assert.match(result.payload.answer.lead, /不接实时天气、天气预报/);
+    assert.equal(result.payload.answer.sections[0].title, "你问的问题属于");
+    assert.equal(result.payload.answer.sections[1].title, "我能帮你做什么");
+    assert.ok(result.payload.answer.sections[1].items.some((item) => item.includes("预警信号")));
+    assert.ok(result.payload.answer.sections.some((section) => section.title === "现在去官方查"));
+    assert.ok(result.payload.answer.officialLinks.some((link) => link.url === "https://www.weather.com.cn/"));
+    assert.ok(result.payload.answer.officialLinks.some((link) => link.url === "https://weather.cma.cn/web/alarm/map.html"));
+    assert.equal(result.payload.answer.officialLinks.length, 3);
+    assert.ok(result.payload.followups.join(" ").match(/暴雨|强对流/));
+  });
+});
+
 test("请求限流生效", async () => {
   await withServer(async (base) => {
     const first = await ask(base, { question: "暴雨红色预警怎么办？" });

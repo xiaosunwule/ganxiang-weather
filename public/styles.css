@@ -1478,6 +1478,74 @@ svg {
   color: #9b5722;
 }
 
+.answer-resource-block {
+  border-color: #c9dfd2;
+  background: linear-gradient(135deg, #f0f8f2, #fbfaf1);
+}
+
+.answer-resource-list {
+  display: grid;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.answer-resource {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 11px;
+  border: 1px solid #cfe1d6;
+  border-radius: 12px;
+  color: var(--brand);
+  background: rgba(255, 255, 255, 0.62);
+  text-decoration: none;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+.answer-resource:hover {
+  border-color: #8fbda7;
+  background: #fffdf7;
+  transform: translateY(-1px);
+}
+
+.answer-resource-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.answer-resource strong {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.answer-resource small {
+  color: #5d786b;
+  font-size: 0.69rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.answer-resource > svg {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.answer-resource-note {
+  margin: 9px 0 0;
+  color: #6f8278;
+  font-size: 0.7rem;
+  line-height: 1.65;
+}
+
 .answer-block h4 svg {
   width: 16px;
   height: 16px;

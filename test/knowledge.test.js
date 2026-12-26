@@ -35,7 +35,8 @@ const data = {
 function plan(question) {
   const analysis = analyzeQuery(question, { hazards, cities });
   let intent;
-  if (analysis.realtime) intent = { type: "faq", faqId: "official-channels", guardrail: true };
+  if (analysis.weatherLookup) intent = { type: "faq", faqId: "official-channels", guardrail: true, weatherLookup: analysis.weatherLookup };
+  else if (analysis.realtime) intent = { type: "faq", faqId: "official-channels", guardrail: true };
   else if (analysis.faqId) intent = { type: "faq", faqId: analysis.faqId };
   else if (analysis.primaryHazard) intent = { type: "hazard", hazardId: analysis.primaryHazard.id };
   else if (analysis.city) intent = { type: "city", cityId: analysis.city.id };
@@ -234,6 +235,10 @@ test("问句理解、等级检测与上下文承接", () => {
   assert.equal(detectRealtime("现在收到暴雨红色预警，我该怎么做？"), false);
   assert.equal(detectRealtime("暴雨红色预警，我该怎么做？"), false);
 
+  assert.equal(analyzeQuery("明天是什么天气？", { hazards, cities }).weatherLookup.type, "forecast");
+  assert.equal(analyzeQuery("现在有暴雨吗？", { hazards, cities }).weatherLookup.type, "warning_now");
+  assert.equal(analyzeQuery("暴雨红色预警，我该怎么做？", { hazards, cities }).weatherLookup, null);
+
   const previous = [{ role: "user", content: "暴雨红色预警怎么办？" }, { role: "assistant", content: "……" }];
   const effective = contextualizeQuestion("那橙色呢", previous);
   assert.match(effective, /暴雨红色预警/);
@@ -264,7 +269,8 @@ test("本地回答：实时问题拒绝猜测；非气象问题拒答；城市�
   const realtime = plan("现在有暴雨吗？");
   assert.equal(realtime.intent.guardrail, true);
   assert.match(realtime.response.answer.lead, /无法确认/);
-  assert.match(realtime.response.answer.sections[1].title, /官方查/);
+  assert.ok(realtime.response.answer.sections.some((section) => /官方查/.test(section.title)));
+  assert.equal(realtime.response.answer.officialLinks.length, 3);
 
   const fallback = plan("股票怎么买？");
   assert.equal(fallback.intent.type, "fallback");

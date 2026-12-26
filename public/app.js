@@ -532,6 +532,25 @@ function assistantMessageHtml(message) {
     && answer.sections.some((section) => Array.isArray(section.items) && section.items.length);
   const isSpeaking = state.speakingMessageId === message.id;
   const sections = Array.isArray(answer.sections) ? answer.sections : [];
+  const officialLinks = Array.isArray(answer.officialLinks)
+    ? answer.officialLinks.filter((link) => link && typeof link.url === 'string' && /^https?:\/\//.test(link.url)).slice(0, 4)
+    : [];
+  const officialLinksHtml = officialLinks.length
+    ? [
+      '<section class="answer-block is-action answer-resource-block">',
+      `<h4>${icon('link')}官方查询入口</h4>`,
+      '<div class="answer-resource-list">',
+      ...officialLinks.map((link) => [
+        `<a class="answer-resource" href="${escapeHtml(safeUrl(link.url))}" target="_blank" rel="noopener noreferrer" data-official-link>`,
+        `<span class="answer-resource-text"><strong>${escapeHtml(link.label || '打开官方页面')}</strong><small>${escapeHtml(link.note || '')}</small></span>`,
+        icon('external'),
+        '</a>',
+      ].join('')),
+      '</div>',
+      '<p class="answer-resource-note">以上为官方查询入口；本回答不包含实时天气或预报结果。</p>',
+      '</section>',
+    ].join('')
+    : '';
   const chips = Array.isArray(answer.chips) && answer.chips.length
     ? `<div class="answer-chips">${answer.chips.map((chip) => `<span class="answer-chip">${icon(getHazard(chip.id)?.icon || 'pin')}${escapeHtml(chip.name)}</span>`).join('')}</div>`
     : '';
@@ -553,6 +572,7 @@ function assistantMessageHtml(message) {
       `<ul>${(section.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`,
       '</section>',
     ].join('')),
+    officialLinksHtml,
     '</div>',
     family,
     answer.notice ? `<div class="answer-notice">${icon('info')}<span>${escapeHtml(answer.notice)}</span></div>` : '',

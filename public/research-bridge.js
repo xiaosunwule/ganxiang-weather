@@ -74,6 +74,7 @@ if (sessionId) {
     else if (target.closest("[data-card-role]")) send("action_card_role_changed", target.closest("[data-card-role]").dataset.cardRole || "role");
     else if (target.closest("[data-action='copy-answer']")) send("answer_copied", "answer");
     else if (target.closest("[data-action='copy-family']")) send("family_copied", "family");
+    else if (target.closest("[data-official-link]")) send("source_link_opened", "official");
     else if (target.closest(".answer-citations summary")) send("citation_opened", "citation");
     else if (target.closest(".answer-citations a")) send("source_link_opened", "citation");
   });

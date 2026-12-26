@@ -218,6 +218,7 @@ export function contextualizeQuestion(question, history) {
 }
 
 function makeIntent(analysis) {
+  if (analysis.weatherLookup) return { type: "faq", faqId: "official-channels", guardrail: true, weatherLookup: analysis.weatherLookup };
   if (analysis.realtime) return { type: "faq", faqId: "official-channels", guardrail: true };
   if (analysis.faqId) return { type: "faq", faqId: analysis.faqId };
   if (analysis.primaryHazard) return { type: "hazard", hazardId: analysis.primaryHazard.id };
@@ -336,6 +337,8 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       faqId: intent.faqId || null,
       hazardId: intent.hazardId || analysis.primaryHazard?.id || null,
       guardrail: Boolean(intent.guardrail),
+      weatherLookupType: intent.weatherLookup?.type || null,
+      weatherLookupLabel: intent.weatherLookup?.label || null,
       question: question.slice(0, 300),
       effectiveQuestion: effectiveQuestion.slice(0, 600),
       retrieved: local.grounding.docs,
