@@ -189,3 +189,51 @@ test("请求限流生效", async () => {
     assert.equal(third.payload.error.code, "rate_limited");
   }, { rateLimit: 2 });
 });
+
+test("首页科普视频支持分段播放，语音权限仅开放同源页面", async () => {
+  await withServer(async (base) => {
+    const home = await fetch(`${base}/`);
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get("permissions-policy"), /microphone=\(self\)/);
+    const html = await home.text();
+    assert.match(html, /id="explainerVideo"/);
+    assert.match(html, /id="voiceBtn"/);
+    assert.match(html, /href="\/home\.css"/);
+
+    const appSource = await (await fetch(`${base}/app.js`)).text();
+    assert.match(appSource, /function setupExplainerVideo\(\)/);
+    assert.match(appSource, /function setupVoiceInput\(\)/);
+    const homeCss = await fetch(`${base}/home.css`);
+    assert.equal(homeCss.status, 200);
+    assert.match(await homeCss.text(), /\.gx-hero/);
+
+    const videoUrl = `${base}/media/explainer.mp4`;
+    const head = await fetch(videoUrl, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get("content-type"), "video/mp4");
+    assert.equal(head.headers.get("accept-ranges"), "bytes");
+    const total = Number(head.headers.get("content-length"));
+    assert.ok(total > 1_000_000);
+
+    const first = await fetch(videoUrl, { headers: { Range: "bytes=0-1023" } });
+    assert.equal(first.status, 206);
+    assert.equal(first.headers.get("content-range"), `bytes 0-1023/${total}`);
+    assert.equal(first.headers.get("content-length"), "1024");
+    const firstBytes = Buffer.from(await first.arrayBuffer());
+    assert.equal(firstBytes.length, 1024);
+    assert.equal(firstBytes.toString("ascii", 4, 8), "ftyp");
+
+    const tail = await fetch(videoUrl, { headers: { Range: "bytes=-256" } });
+    assert.equal(tail.status, 206);
+    assert.equal(tail.headers.get("content-range"), `bytes ${total - 256}-${total - 1}/${total}`);
+    assert.equal((await tail.arrayBuffer()).byteLength, 256);
+
+    const invalid = await fetch(videoUrl, { headers: { Range: `bytes=${total}-` } });
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get("content-range"), `bytes */${total}`);
+
+    const poster = await fetch(`${base}/media/explainer-poster.png`);
+    assert.equal(poster.status, 200);
+    assert.equal(poster.headers.get("content-type"), "image/png");
+  });
+});

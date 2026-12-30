@@ -147,13 +147,16 @@ function drawBox(ctx, box) {
     ctx.moveTo(iconX - 9, iconY + 1);
     ctx.lineTo(iconX - 2, iconY + 8);
     ctx.lineTo(iconX + 10, iconY - 7);
+    ctx.stroke();
   } else {
-    ctx.moveTo(iconX - 8, iconY - 8);
-    ctx.lineTo(iconX + 8, iconY + 8);
-    ctx.moveTo(iconX + 8, iconY - 8);
-    ctx.lineTo(iconX - 8, iconY + 8);
+    // 别做事项使用标准禁止符号：圆圈加斜杠，比叉号更醒目、也没有歧义。
+    ctx.arc(iconX, iconY, 8.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(iconX + 6, iconY - 6);
+    ctx.lineTo(iconX - 6, iconY + 6);
+    ctx.stroke();
   }
-  ctx.stroke();
   ctx.restore();
 
   ctx.font = font(700, 34, 'body');

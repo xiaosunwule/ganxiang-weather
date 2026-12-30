@@ -98,6 +98,8 @@ const state = {
   speakingMessageId: null,
   actionCard: { messageId: null, role: 'family', card: null, returnFocus: null },
   largeText: storage.get('gx-large-text') === '1',
+  voiceRecognition: null,
+  voiceListening: false,
   toastTimer: null,
 };
 
@@ -112,6 +114,7 @@ function cacheElements() {
     'sourcesGrid', 'modeDisclosure', 'toast', 'liveRegion',
     'actionCardDialog', 'actionCardPreview', 'actionCardRoles', 'actionCardCloseBtn',
     'actionCardCopyBtn', 'actionCardDownloadBtn', 'actionCardPrintBtn',
+    'voiceBtn', 'voiceStatus', 'explainerVideo', 'videoLaunch', 'explainerFrame',
   ]) {
     els[id] = document.getElementById(id);
   }
@@ -143,6 +146,8 @@ async function init() {
   cacheElements();
   applyLargeText(Boolean(state.largeText), { save: false, announceChange: false });
   bindStaticEvents();
+  setupExplainerVideo();
+  setupVoiceInput();
   renderInitialLoading();
   try {
     const response = await fetch('/api/catalog', { headers: { Accept: 'application/json' } });
@@ -367,6 +372,7 @@ function renderSignalOverview() {
   if (!hazard) return;
   const activeLevel = hazard.levels.find((level) => level.key === state.selectedLevelKey);
   const familyLines = activeLevel ? activeLevel.family : hazard.generalFamily;
+  els.signalOverview.dataset.tone = activeLevel?.key || 'orange';
 
   const levels = hazard.levels.length
     ? [
@@ -566,12 +572,16 @@ function assistantMessageHtml(message) {
     answer.localTip ? `<div class="local-tip">${icon('pin')}<span>${escapeHtml(answer.localTip)}</span></div>` : '',
     chips,
     '<div class="answer-sections">',
-    ...sections.map((section) => [
-      `<section class="answer-block ${sectionClass(section.title)}">`,
-      `<h4>${icon(section.icon || 'check')}${escapeHtml(section.title)}</h4>`,
-      `<ul>${(section.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`,
-      '</section>',
-    ].join('')),
+    ...sections.map((section) => {
+      const blockClass = sectionClass(section.title);
+      const blockIcon = blockClass === 'is-avoid' ? 'ban' : (section.icon || 'check');
+      return [
+        `<section class="answer-block ${blockClass}">`,
+        `<h4>${icon(blockIcon)}${escapeHtml(section.title)}</h4>`,
+        `<ul>${(section.items || []).map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`,
+        '</section>',
+      ].join('');
+    }),
     officialLinksHtml,
     '</div>',
     family,
@@ -858,7 +868,7 @@ function actionCardPreviewHtml(card) {
     '</div>',
     '<div class="apc-content">',
     card.actions.length ? `<section class="apc-box apc-do"><h4><span class="apc-mark" aria-hidden="true">✓</span>现在就这样做</h4><ol>${doItems}</ol></section>` : '',
-    card.avoids.length ? `<section class="apc-box apc-dont"><h4><span class="apc-mark" aria-hidden="true">×</span>这些事别做</h4><ol>${avoidItems}</ol></section>` : '',
+    card.avoids.length ? `<section class="apc-box apc-dont"><h4>${icon('ban', 'apc-ban-icon')}这些事别做</h4><ol>${avoidItems}</ol></section>` : '',
     `<div class="apc-remember"><span>一句话记牢</span><p>${escapeHtml(card.familyLine)}</p></div>`,
     `<p class="apc-source">${escapeHtml(card.sourceLine)}</p>`,
     '<div class="apc-disclosure">',
@@ -1003,6 +1013,171 @@ function toggleSpeak(messageId) {
   state.speakingMessageId = messageId;
   updateSpeechButtons();
   window.speechSynthesis.speak(utterance);
+}
+
+/* --------------------------------------------------------------------------
+   先看懂：一分钟科普视频
+   -------------------------------------------------------------------------- */
+
+function setupExplainerVideo() {
+  const video = els.explainerVideo;
+  const frame = els.explainerFrame;
+  const launch = els.videoLaunch;
+  if (!video || !frame || !launch) return;
+  video.controls = false;
+  launch.addEventListener('click', async () => {
+    frame.classList.add('is-playing');
+    video.controls = true;
+    try {
+      await video.play();
+    } catch {
+      frame.classList.remove('is-playing');
+      showToast('视频没有播放成功，请检查网络后重试，或先读下方的预警信号卡');
+    }
+  });
+  video.addEventListener('play', () => frame.classList.add('is-playing'));
+  video.addEventListener('error', () => {
+    frame.classList.remove('is-playing');
+    showToast('科普视频暂时加载不了，可以先读下方的预警信号卡');
+  });
+}
+
+/* --------------------------------------------------------------------------
+   语音输入：使用浏览器自带识别能力，不上传录音，不保存语音
+   -------------------------------------------------------------------------- */
+
+const VoiceRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function setVoiceStatus(message, tone = '') {
+  if (!els.voiceStatus) return;
+  els.voiceStatus.classList.toggle('is-listening', tone === 'listening');
+  els.voiceStatus.classList.toggle('is-success', tone === 'success');
+  els.voiceStatus.classList.toggle('is-error', tone === 'error');
+  els.voiceStatus.textContent = message;
+}
+
+function applyVoiceButtonState(active) {
+  if (!els.voiceBtn) return;
+  els.voiceBtn.classList.toggle('is-listening', active);
+  els.voiceBtn.setAttribute('aria-pressed', String(active));
+  els.voiceBtn.setAttribute('aria-label', active ? '停止语音输入' : '用语音输入问题');
+  els.voiceBtn.title = active ? '点一下结束语音输入' : '点一下开始说话';
+  const label = els.voiceBtn.querySelector('span');
+  if (label) label.textContent = active ? '停止' : '语音';
+}
+
+function voiceErrorMessage(code) {
+  if (code === 'not-allowed' || code === 'service-not-allowed') return '没有拿到麦克风权限，请在浏览器地址栏允许麦克风后重试，或直接打字。';
+  if (code === 'audio-capture') return '没有找到可用的麦克风，请检查设备连接，或直接打字。';
+  if (code === 'no-speech') return '没有听到声音，再点“语音”说一次，或直接打字。';
+  if (code === 'network') return '语音识别需要联网，请检查网络，或直接打字。';
+  if (code === 'language-not-supported') return '当前浏览器的语音识别暂不支持中文，请直接用键盘输入。';
+  return '语音没有识别成功，请再试一次，或直接打字。';
+}
+
+function appendVoiceText(base, transcript) {
+  const spoken = String(transcript || '').trim();
+  if (!spoken) return base;
+  if (!base) return spoken;
+  return /[，。！？；：,.!?;:]\s*$/.test(base) ? `${base}${spoken}` : `${base}，${spoken}`;
+}
+
+function toggleVoiceInput() {
+  if (!VoiceRecognition) {
+    setVoiceStatus('当前浏览器暂不支持语音输入，请直接用键盘输入。', 'error');
+    return;
+  }
+  if (state.voiceRecognition) {
+    if (!state.voiceListening) return;
+    state.voiceListening = false;
+    applyVoiceButtonState(false);
+    setVoiceStatus('正在把刚才的话转成文字…');
+    try { state.voiceRecognition.stop(); } catch { /* 让 onend 收尾 */ }
+    return;
+  }
+
+  const recognition = new VoiceRecognition();
+  state.voiceRecognition = recognition;
+  state.voiceListening = true;
+  const base = els.questionInput.value.trim();
+  let hasSpoken = false;
+  setVoiceStatus('正在打开麦克风…');
+  applyVoiceButtonState(true);
+  try {
+    recognition.lang = 'zh-CN';
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+  } catch { /* 使用浏览器默认值 */ }
+
+  recognition.onstart = () => {
+    if (state.voiceRecognition !== recognition) return;
+    setVoiceStatus('正在听… 说完会自动填入，或再点一次“停止”。', 'listening');
+  };
+
+  recognition.onresult = (event) => {
+    if (state.voiceRecognition !== recognition) return;
+    let finalText = '';
+    let interimText = '';
+    for (let i = 0; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      const text = result?.[0]?.transcript || '';
+      if (result?.isFinal) finalText += text;
+      else interimText += text;
+    }
+    const spoken = (finalText || interimText).trim();
+    if (!spoken) return;
+    hasSpoken = true;
+    els.questionInput.value = appendVoiceText(base, spoken);
+    els.questionInput.dispatchEvent(new Event('input', { bubbles: true }));
+    if (interimText && !finalText) {
+      setVoiceStatus('正在听… 识别到的内容已填入，请确认后发送。', 'listening');
+    }
+  };
+
+  recognition.onerror = (event) => {
+    if (state.voiceRecognition !== recognition) return;
+    if (event.error === 'aborted') return;
+    state.voiceListening = false;
+    state.voiceRecognition = null;
+    applyVoiceButtonState(false);
+    const message = voiceErrorMessage(event.error);
+    setVoiceStatus(message, 'error');
+    announce(message);
+  };
+
+  recognition.onend = () => {
+    if (state.voiceRecognition !== recognition) return;
+    state.voiceListening = false;
+    state.voiceRecognition = null;
+    applyVoiceButtonState(false);
+    if (hasSpoken && els.questionInput.value.trim() !== base) {
+      setVoiceStatus('已识别并填入输入框，请确认后发送。', 'success');
+      announce('语音输入已填入输入框，请确认后发送');
+    } else {
+      setVoiceStatus('没有听清，再点“语音”说一次，或直接打字。', 'error');
+    }
+  };
+
+  try {
+    recognition.start();
+  } catch {
+    state.voiceListening = false;
+    state.voiceRecognition = null;
+    applyVoiceButtonState(false);
+    setVoiceStatus('语音输入暂时无法启动，请直接打字。', 'error');
+  }
+}
+
+function setupVoiceInput() {
+  if (!els.voiceBtn) return;
+  if (!VoiceRecognition) {
+    els.voiceBtn.disabled = true;
+    els.voiceBtn.title = '当前浏览器不支持语音输入，请直接用键盘输入';
+    setVoiceStatus('当前浏览器暂不支持语音输入，请直接用键盘输入。');
+    return;
+  }
+  els.voiceBtn.addEventListener('click', toggleVoiceInput);
 }
 
 /* --------------------------------------------------------------------------
@@ -1195,6 +1370,7 @@ function bindStaticEvents() {
 
   window.addEventListener('pagehide', () => {
     try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    try { state.voiceRecognition?.abort(); } catch { /* ignore */ }
   });
 }
 

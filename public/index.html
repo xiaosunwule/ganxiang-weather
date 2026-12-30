@@ -3,31 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d5d51">
-  <meta name="description" content="赣象卫士是面向江西公众的气象灾害科普智能问答助手：把预警信号翻译成听得懂的话，告诉你现在该做什么、哪些事别做，还能一键生成可转发的行动卡。">
-  <title>赣象卫士｜看懂预警，知道怎么避险</title>
+  <meta name="theme-color" content="#0d2f28">
+  <meta name="description" content="赣象卫士把气象预警翻译成听得懂、用得上的避险行动：先看懂、马上做、别踩坑，还能做一张全家都能看懂的行动卡。">
+  <title>赣象卫士｜看见颜色，读懂下一步</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/home.css">
   <script type="module" src="/app.js"></script>
   <script type="module" src="/research-bridge.js"></script>
 </head>
-<body>
+<body class="gx-v2">
   <a class="skip-link" href="#ask">跳到智能问答</a>
 
-  <header class="site-header">
+  <header class="site-header gx-header">
     <div class="container header-inner">
       <a class="brand" href="#top" aria-label="赣象卫士首页">
         <svg class="brand-mark" viewBox="0 0 48 48" role="img" aria-hidden="true">
-          <rect width="48" height="48" rx="14" fill="#0d5d51"/>
-          <path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#f8f2df"/>
-          <path d="M16.7 25.6c-1.9 0-3.4-1.5-3.4-3.4s1.5-3.4 3.4-3.4c.6-3 3.1-5.3 6.3-5.3 2.8 0 5.2 1.8 6.1 4.3h.5c2.2 0 4 1.8 4 4s-1.8 3.8-4 3.8h-12.9Z" fill="#0d5d51"/>
-          <path d="m20.5 29.4-3 5.7h3.1l-.9 5.1 4.9-6.7h-3.1l1.3-4.1h-2.3Z" fill="#f0a24b"/>
+          <rect width="48" height="48" rx="12" fill="#f5e9cb"/>
+          <path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#0d3a31"/>
+          <path d="M16.7 25.6c-1.9 0-3.4-1.5-3.4-3.4s1.5-3.4 3.4-3.4c.6-3 3.1-5.3 6.3-5.3 2.8 0 5.2 1.8 6.1 4.3h.5c2.2 0 4 1.8 4 4s-1.8 3.8-4 3.8h-12.9Z" fill="#f5e9cb"/>
+          <path d="m20.5 29.4-3 5.7h3.1l-.9 5.1 4.9-6.7h-3.1l1.3-4.1h-2.3Z" fill="#e9784c"/>
           <circle cx="29.6" cy="31" r="1.5" fill="#7ec8b7"/>
         </svg>
         <span class="brand-text"><strong>赣象卫士</strong><small>GANXIANG WEATHER</small></span>
       </a>
 
       <nav class="main-nav" aria-label="主导航">
+        <a href="#understand">先看懂</a>
         <a href="#ask">智能问答</a>
         <a href="#signals">预警信号</a>
         <a href="#cities">城市风险</a>
@@ -45,93 +47,117 @@
   </header>
 
   <main id="top">
-    <section class="hero" aria-labelledby="heroTitle">
-      <div class="hero-glow hero-glow-one" aria-hidden="true"></div>
-      <div class="hero-glow hero-glow-two" aria-hidden="true"></div>
+    <section class="hero gx-hero" aria-labelledby="heroTitle">
+      <div class="gx-hero-grid-lines" aria-hidden="true"></div>
       <div class="container hero-grid">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="eyebrow-dot"></span>江西本地 · 气象防灾科普智能助手</p>
-          <h1 id="heroTitle">看懂预警，<br><em>知道怎么避险。</em></h1>
-          <p class="hero-lead">预警颜色是什么意思？暴雨来了该往哪躲？哪些事千万别做？<br class="desktop-break">把专业气象知识，翻译成你听得懂、用得上的行动，再变成一张能转发的行动卡。</p>
+          <p class="eyebrow"><span class="eyebrow-dot"></span>江西本地 · 气象防灾科普助手</p>
+          <h1 id="heroTitle">看见颜色，<br><em>读懂下一步。</em></h1>
+          <p class="hero-lead">赣象卫士把气象预警翻译成三件事：<strong>先看懂、马上做、别踩坑</strong>。还能做成一张全家都看得懂的行动卡。</p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="#ask">
-              现在问一句
+              遇到预警，问一句
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
             </a>
-            <a class="btn btn-ghost" href="#signals">翻翻预警信号卡</a>
+            <a class="btn btn-ghost gx-btn-watch" href="#understand">
+              <span class="gx-mini-play" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5-7-4.5Z"/></svg></span>
+              先看 1 分钟科普
+            </a>
           </div>
           <ul class="hero-trust" aria-label="产品原则">
-            <li><span aria-hidden="true">✓</span>有出处</li>
-            <li><span aria-hidden="true">✓</span>说人话</li>
-            <li><span aria-hidden="true">✓</span>给行动</li>
-            <li><span aria-hidden="true">✓</span>不查实时、不装官方</li>
+            <li><span aria-hidden="true">01</span>说人话</li>
+            <li><span aria-hidden="true">02</span>给行动</li>
+            <li><span aria-hidden="true">03</span>有出处</li>
+            <li><span aria-hidden="true">04</span>不装官方</li>
           </ul>
         </div>
 
         <div class="hero-art">
-          <div class="translation-demo">
-            <div class="demo-window">
-              <div class="demo-window-bar">
-                <span class="demo-window-title"><span class="demo-mini-logo">赣</span>预警翻译器</span>
-                <span class="demo-tag">示例</span>
-              </div>
-              <div class="demo-original">
-                <span class="demo-label">你收到的</span>
-                <div class="demo-signal demo-signal-red">
-                  <span class="signal-swatch"></span>
-                  <div><strong>暴雨红色预警</strong><small>特别严重 · 一级</small></div>
-                </div>
-              </div>
-              <div class="demo-connector" aria-hidden="true">
-                <span></span>
-                <b>翻译成你能用的行动</b>
-                <span></span>
-              </div>
-              <div class="demo-result">
-                <div class="demo-result-brand">
-                  <span class="demo-tree-icon">赣</span>
-                  <span>赣象卫士说</span>
-                </div>
-                <h2>别出门，先离开低洼地和河道。</h2>
-                <ul class="demo-actions">
-                  <li><span class="demo-check">1</span>不蹚水、不硬开车，不进地下空间</li>
-                  <li><span class="demo-check">2</span>被困到高处，马上打 110 / 119</li>
-                  <li><span class="demo-check">3</span>听当地转移安排，不返家拿东西</li>
-                </ul>
-                <button class="demo-ask-btn" type="button" data-demo-question="暴雨红色预警，我该怎么做？">
-                  直接问这句
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-                </button>
-              </div>
+          <div class="gx-dispatch-shadow" aria-hidden="true"></div>
+          <article class="gx-dispatch" aria-label="预警翻译示例：暴雨红色预警">
+            <div class="gx-dispatch-top">
+              <span class="gx-dispatch-kicker"><span></span>预警翻译单</span>
+              <span class="gx-dispatch-sample">示例 · 01</span>
             </div>
-            <div class="floating-tag tag-one" aria-hidden="true"><span></span>不蹚水</div>
-            <div class="floating-tag tag-two" aria-hidden="true"><span></span>进室内</div>
-            <div class="floating-weather" aria-hidden="true">
-              <svg viewBox="0 0 64 64"><path d="M17 41c-6 0-10-4.2-10-9.8 0-5.2 3.8-9.2 9.2-9.7C18.4 15.2 24 11 30.7 11c6.8 0 12.2 4.4 14 10.7h.8c5.3 0 9.5 4.2 9.5 9.6s-4.2 9.7-9.5 9.7H17Z" fill="#f8f2df"/><path d="m22 47-3 8M32 47l-3 8M42 47l-3 8" stroke="#7ec8b7" stroke-width="3" stroke-linecap="round"/></svg>
+            <div class="gx-dispatch-signal">
+              <span class="gx-signal-beacon" aria-hidden="true">
+                <svg viewBox="0 0 32 32"><path d="M22.7 20H9.3a5.3 5.3 0 0 1-.8-10.6A8 8 0 0 1 24 10.3a5.3 5.3 0 0 1-.7 9.7h-.6Z"/><path d="m12 24-1.3 3.4M17 24l-1.3 3.4M22 24l-1.3 3.4"/></svg>
+              </span>
+              <div class="gx-signal-name"><small>你收到的</small><strong>暴雨红色预警</strong></div>
+              <span class="gx-signal-severity">特别严重</span>
             </div>
+            <div class="gx-dispatch-body">
+              <span class="gx-dispatch-label">赣象卫士说</span>
+              <h2>先离开低洼处，<br>别在车库等雨停。</h2>
+              <ol class="gx-action-list">
+                <li><span>01</span><p><strong>先避险</strong>留在坚固、地势较高的室内，听当地转移安排。</p></li>
+                <li><span>02</span><p><strong>不涉水</strong>不进地下车库、地下室和涵洞，不硬开车。</p></li>
+                <li><span>03</span><p><strong>巧求助</strong>被困到高处，拨打 110 / 119，说清位置和人数。</p></li>
+              </ol>
+              <button class="gx-dispatch-ask" type="button" data-demo-question="暴雨红色预警，我该怎么做？">
+                把这条预警问清楚
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+            <div class="gx-dispatch-stamp" aria-hidden="true">先避险<small>再等雨停</small></div>
+          </article>
+          <div class="gx-color-ruler" aria-hidden="true">
+            <span data-level="blue"><i></i>蓝 · 一般</span>
+            <span data-level="yellow"><i></i>黄 · 较重</span>
+            <span data-level="orange"><i></i>橙 · 严重</span>
+            <span data-level="red"><i></i>红 · 特别严重</span>
           </div>
         </div>
       </div>
 
       <div class="container">
-        <div class="stats-strip" aria-label="知识库规模">
-          <div><strong id="statHazards">—</strong><span>类常见气象灾害</span></div>
-          <div><strong id="statLevels">—</strong><span>张分级避险卡</span></div>
-          <div><strong id="statCities">—</strong><span>个江西设区市提示</span></div>
-          <div><strong id="statSources">—</strong><span>个公开权威来源</span></div>
+        <div class="stats-strip gx-ledger" aria-label="知识库规模">
+          <div><strong id="statHazards">—</strong><span><b>类</b>常见气象灾害</span></div>
+          <div><strong id="statLevels">—</strong><span><b>张</b>分级避险卡</span></div>
+          <div><strong id="statCities">—</strong><span><b>个</b>江西设区市提示</span></div>
+          <div><strong id="statSources">—</strong><span><b>个</b>公开权威来源</span></div>
           <p><span class="pulse-dot"></span><span id="modeText">正在加载回答模式…</span></p>
         </div>
       </div>
     </section>
 
-    <section class="section ask-section" id="ask" aria-labelledby="askTitle">
+    <section class="gx-watch" id="understand" aria-labelledby="watchTitle">
+      <div class="container gx-watch-grid">
+        <div class="gx-watch-copy">
+          <p class="eyebrow"><span class="eyebrow-dot"></span>先看懂 · 1 分钟科普</p>
+          <h2 id="watchTitle">暴雨红色预警来了，<em>先做哪一步？</em></h2>
+          <p class="gx-watch-lead">不用先背条文。用 1 分钟，分清颜色、看懂风险，记住最关键的三步。</p>
+          <ul class="gx-watch-points">
+            <li><span>1</span>蓝、黄、橙、红，差在哪？</li>
+            <li><span>2</span>在家里、在路上、在车里，怎么办？</li>
+            <li><span>3</span>哪些动作，千万别做？</li>
+          </ul>
+          <p class="gx-watch-note"><span aria-hidden="true">▸</span> 有中文配音，画面内嵌字幕。点开视频后可按暂停，也可以先读下面的要点。</p>
+        </div>
+        <div class="gx-film">
+          <div class="gx-film-frame" id="explainerFrame">
+            <video id="explainerVideo" class="gx-video" poster="/media/explainer-poster.png" preload="metadata" playsinline width="960" height="540" aria-label="1 分钟看懂暴雨红色预警科普视频">
+              <source src="/media/explainer.mp4" type="video/mp4">
+              你的浏览器暂不支持内嵌视频，可以直接查看下方的预警信号卡。
+            </video>
+            <button class="gx-film-launch" id="videoLaunch" type="button" aria-label="播放 1 分钟科普视频：暴雨红色预警怎么办">
+              <span class="gx-film-play" aria-hidden="true"><svg viewBox="0 0 28 28"><path d="M7 4.5v19l16-9.5L7 4.5Z"/></svg></span>
+              <span class="gx-film-launch-text"><strong>点开先看懂</strong><small>1 分钟 · 有配音与字幕</small></span>
+            </button>
+          </div>
+          <div class="gx-film-meta"><span>《暴雨红色预警怎么办》</span><span>01:12 · 可暂停回看</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section ask-section gx-ask" id="ask" aria-labelledby="askTitle">
       <div class="container">
         <div class="section-heading">
           <div>
-            <p class="eyebrow"><span class="eyebrow-dot"></span>智能问答</p>
+            <p class="eyebrow"><span class="eyebrow-dot"></span>智能问答 · 说清问题，就给办法</p>
             <h2 id="askTitle">有预警或天气疑问，<em>直接问。</em></h2>
           </div>
-          <p class="section-desc">先选你所在的城市，再把收到的预警或想知道的天气常识发过来。回答会给你三样东西：先看懂、马上做、别踩坑；满意后还能一键生成能转发、可打印的行动卡。</p>
+          <p class="section-desc">先选你所在的城市，再把收到的预警或想知道的天气常识发过来。回答只做三件事：<strong>先看懂、马上做、别踩坑</strong>；满意后还能生成可转发、可打印的行动卡。</p>
         </div>
 
         <div class="workspace">
@@ -139,7 +165,7 @@
             <div class="chat-topbar">
               <div class="assistant-identity">
                 <span class="assistant-avatar" aria-hidden="true">
-                  <svg viewBox="0 0 48 48"><rect width="48" height="48" rx="15" fill="#dff1e7"/><path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#0d5d51"/><path d="m21 23.2 2.3 2.4 4.4-4.7" fill="none" stroke="#f8f2df" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="m20 35 3-5" stroke="#f0a24b" stroke-width="2.6" stroke-linecap="round"/></svg>
+                  <svg viewBox="0 0 48 48"><rect width="48" height="48" rx="12" fill="#f5e9cb"/><path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#0d3a31"/><path d="m21 23.2 2.3 2.4 4.4-4.7" fill="none" stroke="#f5e9cb" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="m20 35 3-5" stroke="#e9784c" stroke-width="2.6" stroke-linecap="round"/></svg>
                 </span>
                 <div>
                   <strong>赣象卫士</strong>
@@ -165,12 +191,17 @@
               <form class="compose-box" id="askForm">
                 <label class="sr-only" for="questionInput">输入你关于气象灾害和避险的问题</label>
                 <textarea id="questionInput" name="question" rows="1" maxlength="300" placeholder="比如：暴雨红色预警，我该怎么做？" enterkeyhint="send" autocomplete="off"></textarea>
+                <button class="voice-btn" id="voiceBtn" type="button" aria-label="用语音输入问题" aria-pressed="false" title="点一下开始说话">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+                  <span>语音</span>
+                </button>
                 <button class="send-btn" id="sendBtn" type="submit" aria-label="发送问题">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 </button>
               </form>
               <div class="composer-meta">
-                <span>Enter 发送 · Shift + Enter 换行</span>
+                <span class="composer-keys">Enter 发送 · Shift + Enter 换行</span>
+                <span class="voice-hint" id="voiceStatus" role="status" aria-live="polite">点“语音”，直接说出问题</span>
                 <span id="charCount">0 / 300</span>
               </div>
               <p class="composer-notice">
@@ -213,14 +244,14 @@
       </div>
     </section>
 
-    <section class="section signals-section" id="signals" aria-labelledby="signalsTitle">
+    <section class="section signals-section gx-signals" id="signals" aria-labelledby="signalsTitle">
       <div class="container">
         <div class="section-heading">
           <div>
-            <p class="eyebrow eyebrow-light"><span class="eyebrow-dot"></span>预警信号翻牌</p>
-            <h2 id="signalsTitle">一张卡，<em>读懂一类灾害的预警。</em></h2>
+            <p class="eyebrow eyebrow-light"><span class="eyebrow-dot"></span>预警信号卡</p>
+            <h2 id="signalsTitle">红橙黄蓝，<em>到底有多急？</em></h2>
           </div>
-          <p class="section-desc">先选灾害，再点颜色。颜色越“暖”，级别越高；每个颜色该做什么，都拆开写清楚。</p>
+          <p class="section-desc">先选灾害，再点颜色。颜色越“暖”，级别越高；点开每一级，把“现在做什么”和“千万别做什么”分开看。</p>
         </div>
 
         <div class="hazard-tabs" id="hazardTabs" role="tablist" aria-label="选择气象灾害类型"></div>
@@ -233,60 +264,57 @@
         <div class="signal-notes">
           <div class="signal-note">
             <span class="note-number">01</span>
-            <div><strong>先看灾种，再看颜色</strong><p>不同灾害的防御重点不同：暴雨先远离低洼地，雷电先找有防雷设施的室内，高温先防中暑。</p></div>
+            <div><strong>先看灾种，再看颜色</strong><p>暴雨先远离低洼地，雷电先找有防雷设施的室内，高温先防中暑。</p></div>
           </div>
           <div class="signal-note">
             <span class="note-number">02</span>
-            <div><strong>不是每种灾害都有四级</strong><p>例如雷电常见黄、橙、红三级，冰雹常见橙、红两级。强对流是一类天气的统称，要看具体信号。</p></div>
+            <div><strong>不是每种灾害都有四级</strong><p>雷电常见黄、橙、红三级，冰雹常见橙、红两级。强对流是天气统称，要看具体信号。</p></div>
           </div>
           <div class="signal-note">
             <span class="note-number">03</span>
-            <div><strong>以当地气象台发布为准</strong><p>预警信号由当地气象台站统一发布并属地化提醒；各地标准可能调整，卡片为科普梳理。</p></div>
+            <div><strong>以当地气象台发布为准</strong><p>预警信号由当地气象台站统一发布；各地标准可能调整，卡片为科普梳理。</p></div>
           </div>
         </div>
         <p class="fine-print fine-print-light"><span aria-hidden="true">ⓘ</span> 若你看到的具体信号名称或颜色与卡片不一致，请以发布台站和当地气象台的防御指南为准。</p>
       </div>
     </section>
 
-    <section class="section cities-section" id="cities" aria-labelledby="citiesTitle">
+    <section class="section cities-section gx-cities" id="cities" aria-labelledby="citiesTitle">
       <div class="container">
         <div class="section-heading">
           <div>
             <p class="eyebrow"><span class="eyebrow-dot"></span>江西 11 个设区市</p>
-            <h2 id="citiesTitle">把科普，<em>落到你所在的城市。</em></h2>
+            <h2 id="citiesTitle">你所在的城市，<em>最该防哪几样？</em></h2>
           </div>
-          <p class="section-desc">输入城市，就能看到当地更要留意的灾害类型和防护提示。选一座城市，直接从问答里了解它。</p>
+          <p class="section-desc">不同城市，天气“脾气”不一样。选一座城市，看看当地更要留意的灾害类型和防护提示。<span class="gx-swipe-hint">左右滑动，找到你的城市 →</span></p>
         </div>
         <div class="city-grid" id="cityGrid"></div>
         <p class="fine-print"><span aria-hidden="true">ⓘ</span> 城市清单是基于江西气候特点和公开资料的定性科普提示，不是逐市风险区划或实时预报。</p>
       </div>
     </section>
 
-    <section class="section sources-section" id="sources" aria-labelledby="sourcesTitle">
+    <section class="section sources-section gx-sources" id="sources" aria-labelledby="sourcesTitle">
       <div class="container">
         <div class="section-heading">
           <div>
             <p class="eyebrow"><span class="eyebrow-dot"></span>知识有出处，边界说清楚</p>
-            <h2 id="sourcesTitle">它凭什么这么说？<em>点开看来源。</em></h2>
+            <h2 id="sourcesTitle">每一句话，<em>都能找到出处。</em></h2>
           </div>
-          <p class="section-desc">知识库只采用公开、权威的气象科普、预警信号和防御指南资料；每一条回答都能追溯依据，也会明说自己不知道什么。</p>
+          <p class="section-desc">知识库只采用公开的气象科普、预警信号和防御指南资料；回答会展示引用依据，也会明说自己不知道什么。</p>
         </div>
 
         <div class="trust-grid">
-          <div class="trust-card">
+          <div class="trust-card trust-card-doc">
             <span class="trust-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4.5 6v5.7c0 4.6 3.1 7.7 7.5 9.3 4.4-1.6 7.5-4.7 7.5-9.3V6L12 3Z"/><path d="m8.7 12 2.2 2.3 4.4-4.6"/></svg></span>
-            <h3>公开权威资料</h3>
-            <p>中国气象局、应急管理部、江西省气象局等公开资料；保留标题、发布者、日期和原文链接。</p>
+            <div><h3>公开权威资料</h3><p>中国气象局、应急管理部、江西省气象局等公开资料，保留标题、发布者、日期和原文链接。</p></div>
           </div>
-          <div class="trust-card">
-            <span class="trust-icon trust-icon-warm"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.8v.2"/></svg></span>
-            <h3>不接实时数据</h3>
-            <p>不连接气象观测、预报和预警原始数据。查此刻的预警，请通过页面里的官方入口；个人隐私数据不收集。</p>
+          <div class="trust-card trust-card-now">
+            <span class="trust-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.8v.2"/></svg></span>
+            <div><h3>不接实时数据</h3><p>不连接气象观测、预报和预警原始数据。查此刻预警请走官方入口；不收集个人隐私数据。</p></div>
           </div>
-          <div class="trust-card">
-            <span class="trust-icon trust-icon-blue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5c2.4-.8 5-.5 8 1.1 3-1.6 5.6-1.9 8-1.1v13c-2.4-.8-5-.5-8 1.1-3-1.6-5.6-1.9-8-1.1v-13Z"/><path d="M12 6.6v13"/></svg></span>
-            <h3>回答可追溯</h3>
-            <p>每次回答都展示引用来源和检索依据。大模型启用时会标注“AI 生成”，失败会自动降级到本地知识库。</p>
+          <div class="trust-card trust-card-trace">
+            <span class="trust-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5c2.4-.8 5-.5 8 1.1 3-1.6 5.6-1.9 8-1.1v13c-2.4-.8-5-.5-8 1.1-3-1.6-5.6-1.9-8-1.1v-13Z"/><path d="M12 6.6v13"/></svg></span>
+            <div><h3>回答可追溯</h3><p>回答会展示引用来源；大模型启用时标注“AI 生成”，失败会自动降级到本地知识库。</p></div>
           </div>
         </div>
 
@@ -310,7 +338,7 @@
           <div class="boundary-card boundary-ai">
             <p class="eyebrow"><span class="eyebrow-dot"></span>AI 使用说明</p>
             <h3><span class="ai-chip">部分 AI 生成</span></h3>
-            <p>本工具为科普原型：界面、代码和知识条目由团队借助 AI 工具辅助整理与开发，属于“部分 AI 生成”。回答由本地结构化知识库或大模型检索增强生成，均需以原始权威来源核对。正式参赛和发布前，请团队中的气象专业成员逐条校对，并在解决方案中如实声明。</p>
+            <p>本工具为气象科普产品，部分界面、代码和知识内容由 AI 工具辅助整理。回答可能由本地知识库或大模型辅助生成；涉及具体预警和避险处置时，请以原始权威来源和当地最新发布为准。</p>
             <p class="mini-meta">当前模式：<strong id="modeDisclosure">加载中</strong></p>
           </div>
         </div>
@@ -318,19 +346,20 @@
     </section>
   </main>
 
-  <footer class="site-footer">
+  <footer class="site-footer gx-footer">
     <div class="container footer-inner">
       <div class="footer-brand">
         <div class="brand brand-footer">
           <span class="brand-mark footer-brand-mark" aria-hidden="true">赣</span>
-          <span class="brand-text"><strong>赣象卫士</strong><small>看懂预警 · 知道怎么避险</small></span>
+          <span class="brand-text"><strong>赣象卫士</strong><small>看见颜色 · 读懂下一步</small></span>
         </div>
-        <p>面向江西普通市民和中小学生的气象灾害科普智能问答原型。</p>
+        <p>面向江西公众的气象灾害科普智能问答助手。把预警说清楚，把行动讲到手。</p>
       </div>
       <div class="footer-links">
         <strong>快速到达</strong>
+        <a href="#understand">1 分钟看懂</a>
         <a href="#ask">智能问答</a>
-        <a href="#signals">预警信号翻牌</a>
+        <a href="#signals">预警信号卡</a>
         <a href="#cities">城市风险提示</a>
         <a href="#sources">知识来源</a>
         <a href="/research">参与匿名调研</a>
@@ -341,7 +370,7 @@
       </div>
     </div>
     <div class="container footer-bottom">
-      <span>© 2026 赣象卫士 · 气象科普原型</span>
+      <span>© 2026 赣象卫士 · 气象科普</span>
       <span>部分 AI 生成 · 仅用于科普与避险教育</span>
     </div>
   </footer>
