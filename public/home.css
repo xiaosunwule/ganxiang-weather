@@ -1,3 +1,5 @@
+/* 首屏横幅 改写自 HyperUI（MIT，© Mark Mead，https://github.com/markmead/hyperui）的 marketing/banners/1.html：居中大标题、强调词与双行动按钮层次；去 Tailwind，加微光背景与点击反馈态。
+   读 --color-surface / --color-text / --color-muted / --color-line / --color-primary / --color-success */
 /* ==========================================================================
    Homepage v2 — 看见颜色，读懂下一步。
    Loaded after styles.css; every rule is scoped to body.gx-v2 so that the
