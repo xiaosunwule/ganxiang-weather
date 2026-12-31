@@ -10,6 +10,7 @@ import {
   detectRealtime,
   buildLocalAnswer,
   followupsFor,
+  isLocalRiskQuery,
 } from "../lib/planner.js";
 import { contextualizeQuestion } from "../server.js";
 
@@ -32,7 +33,7 @@ const data = {
   defaultCity: cities[0],
 };
 
-function plan(question) {
+function plan(question, selectedCity = cities[0]) {
   const analysis = analyzeQuery(question, { hazards, cities });
   let intent;
   if (analysis.weatherLookup) intent = { type: "faq", faqId: "official-channels", guardrail: true, weatherLookup: analysis.weatherLookup };
@@ -40,13 +41,19 @@ function plan(question) {
   else if (analysis.faqId) intent = { type: "faq", faqId: analysis.faqId };
   else if (analysis.primaryHazard) intent = { type: "hazard", hazardId: analysis.primaryHazard.id };
   else if (analysis.city) intent = { type: "city", cityId: analysis.city.id };
+  else if (analysis.localRisk) intent = { type: "city", cityId: selectedCity.id };
   else intent = { type: "fallback" };
   const retrieved = index.search(question, {
     limit: 6,
     hazardIds: analysis.hazardIds,
     level: analysis.level,
   });
-  const response = buildLocalAnswer({ analysis, intent, docs: retrieved, ctx: { ...data, defaultCity: analysis.city || data.defaultCity } });
+  const response = buildLocalAnswer({
+    analysis,
+    intent,
+    docs: retrieved,
+    ctx: { ...data, defaultCity: analysis.city || selectedCity || data.defaultCity },
+  });
   return { analysis, intent, retrieved, response };
 }
 
@@ -246,6 +253,17 @@ test("问句理解、等级检测与上下文承接", () => {
   assert.ok(follow.hazardIds.includes("rainstorm"));
   assert.equal(follow.level.key, "orange");
   assert.equal(contextualizeQuestion("那橙色呢", []), "那橙色呢");
+
+  const oldCityHistory = [{ role: "user", content: "南昌常见的灾害有哪些？" }, { role: "assistant", content: "南昌市：这份天气风险清单请收好" }];
+  assert.equal(contextualizeQuestion("常见的灾害有哪些？", oldCityHistory, cities), "常见的灾害有哪些？");
+  assert.equal(contextualizeQuestion("那常见的灾害有哪些？", oldCityHistory, cities), "那常见的灾害有哪些？");
+  assert.equal(contextualizeQuestion("九江呢？", oldCityHistory, cities), "九江呢？");
+  for (const question of ["常见的灾害有哪些？", "我所在城市常见的灾害有哪些？", "我们这里常见什么灾害", "我市重点防范哪些灾害", "本地风险"]) {
+    assert.equal(isLocalRiskQuery(question), true, question);
+  }
+  for (const question of ["暴雨红色预警怎么办？", "明天是什么天气？", "暴雨常见的灾害有哪些？", "农业气象灾害风险预警怎么看？"]) {
+    assert.equal(isLocalRiskQuery(question), false, question);
+  }
 });
 
 test("本地回答：暴雨红色预警讲清风险、行动、禁忌和依据", () => {
@@ -282,6 +300,21 @@ test("本地回答：实时问题拒绝猜测；非气象问题拒答；城市�
   assert.match(city.response.answer.headline, /南昌市/);
   assert.ok(city.response.answer.chips.length >= 5);
   assert.match(city.response.answer.sections[0].items[0], /不是逐市风险区划/);
+});
+
+test("本地风险问题按当前选择的地级市回答，不被旧城市上下文带偏", () => {
+  for (const city of cities) {
+    const result = plan("常见的灾害有哪些？", city);
+    assert.equal(result.intent.type, "city", city.name);
+    assert.equal(result.intent.cityId, city.id, city.name);
+    assert.match(result.response.answer.headline, new RegExp(city.name), city.name);
+    assert.match(result.response.followups.join(" "), new RegExp(city.shortName), city.name);
+    assert.ok(result.response.answer.chips.length >= 5, city.name);
+    if (city.id !== "nanchang") {
+      assert.doesNotMatch(result.response.answer.headline, /南昌/, city.name);
+      assert.doesNotMatch(result.response.followups.join(" "), /南昌/, city.name);
+    }
+  }
 });
 
 test("本地回答：专题 FAQ 与强对流特殊处理", () => {

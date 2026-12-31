@@ -252,6 +252,8 @@ function setCity(cityId, { announceChange = true } = {}) {
   els.cityQuickSelect.value = cityId;
   renderCitySpotlight();
   renderCityGrid();
+  // 快捷问题属于上一城市的回答，切换后必须立即换成新城市的追问。
+  renderQuickPrompts();
   if (announceChange) showToast(`已切换到${getCity(cityId).name}，之后的回答会带上本地提醒`);
 }
 
@@ -651,10 +653,15 @@ function scrollMessagesToBottom() {
 
 function renderQuickPrompts() {
   if (!els.quickPrompts || !state.catalog) return;
-  const lastAssistant = [...state.messages].reverse().find((message) => message.role === 'assistant' && message.answer);
+  const city = getCity();
+  const lastAssistant = [...state.messages].reverse().find((message) => (
+    message.role === 'assistant' && message.answer && message.cityId === state.cityId
+  ));
+  const localQuestion = `${city?.shortName || '江西'}常见的灾害有哪些？`;
+  const featured = state.catalog.featuredQuestions.filter((item) => !item.localRisk).slice(0, 2).map((item) => item.text);
   const questions = lastAssistant?.followups?.length
     ? lastAssistant.followups.slice(0, 3)
-    : state.catalog.featuredQuestions.slice(0, 3).map((item) => item.text);
+    : [localQuestion, ...featured];
   const unique = [...new Set(questions)];
   els.quickPrompts.innerHTML = unique.map((question) => [
     `<button class="quick-chip" type="button" data-ask-question="${escapeHtml(question)}"${state.busy ? ' disabled' : ''}>${escapeHtml(question)}</button>`,
@@ -681,6 +688,8 @@ function setBusyUi(busy) {
 
 function buildHistory(currentQuestion) {
   const valid = state.messages.filter((message) => {
+    // 换城市后不再把旧城市的问答带进新城市的上下文。
+    if (message.cityId !== state.cityId) return false;
     if (message.role === 'user') return true;
     return message.role === 'assistant' && message.answer;
   });
@@ -718,7 +727,7 @@ async function askQuestion(rawQuestion, { appendUser = true } = {}) {
   cancelSpeech();
   state.error = null;
   if (appendUser) {
-    state.messages.push({ id: uniqueId('u'), role: 'user', content: question });
+    state.messages.push({ id: uniqueId('u'), role: 'user', content: question, cityId: state.cityId });
   }
   const history = buildHistory(question);
 

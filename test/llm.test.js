@@ -156,6 +156,7 @@ test("大模型增强：OpenAI 兼容接口、服务端密钥、上下文注入�
       assert.equal(call.body.messages[0].role, "system");
       assert.match(call.body.messages[0].content, /不得编造实时预警/);
       assert.match(call.body.messages[0].content, /仅依据用户消息和【知识库上下文】回答/);
+      assert.match(call.body.messages[0].content, /一律以【当前选择的城市】为准/);
       const userPrompt = call.body.messages[1].content;
       assert.match(userPrompt, /【当前选择的城市】南昌市/);
       assert.match(userPrompt, /\[hazard:rainstorm:red\]/);

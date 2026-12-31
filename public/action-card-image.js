@@ -15,8 +15,8 @@ const COLORS = {
   line: '#d9d9c9',
   doBg: '#e2f2ec',
   doInk: '#0d5d51',
-  dontBg: '#fbece2',
-  dontInk: '#9b4a23',
+  dontBg: '#b9382e',
+  dontInk: '#fffaf0',
   rememberBg: '#fff1d4',
 };
 const FONT_BODY = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif';
@@ -76,7 +76,7 @@ function measureLayout(ctx, card) {
   let y = headerHeight + 54;
   const specs = [
     { key: 'actions', title: '现在就这样做', items: card.actions, bg: COLORS.doBg, ink: COLORS.doInk, mark: 'check' },
-    { key: 'avoids', title: '这些事别做', items: card.avoids, bg: COLORS.dontBg, ink: COLORS.dontInk, mark: 'cross' },
+    { key: 'avoids', title: '这些事别做', items: card.avoids, bg: COLORS.dontBg, ink: COLORS.dontInk, bodyInk: COLORS.dontInk, border: '#84231e', emphasis: true, mark: 'ban' },
   ];
   for (const spec of specs) {
     if (!spec.items.length) continue;
@@ -124,37 +124,40 @@ function drawBox(ctx, box) {
   ctx.fillStyle = box.bg;
   ctx.fill();
   ctx.save();
-  ctx.strokeStyle = box.ink;
-  ctx.globalAlpha = 0.18;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = box.border || box.ink;
+  ctx.globalAlpha = box.emphasis ? 0.9 : 0.18;
+  ctx.lineWidth = box.emphasis ? 3 : 2;
   ctx.stroke();
   ctx.restore();
 
   // Heading icon
   const iconX = PAD + 34 + 22;
   const iconY = box.y + 34 + 24;
-  ctx.beginPath();
-  ctx.arc(iconX, iconY, 21, 0, Math.PI * 2);
-  ctx.fillStyle = box.ink;
-  ctx.fill();
   ctx.save();
-  ctx.strokeStyle = '#fffaf0';
-  ctx.lineWidth = 4;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.beginPath();
   if (box.mark === 'check') {
+    ctx.beginPath();
+    ctx.arc(iconX, iconY, 21, 0, Math.PI * 2);
+    ctx.fillStyle = box.ink;
+    ctx.fill();
+    ctx.strokeStyle = '#fffaf0';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
     ctx.moveTo(iconX - 9, iconY + 1);
     ctx.lineTo(iconX - 2, iconY + 8);
     ctx.lineTo(iconX + 10, iconY - 7);
     ctx.stroke();
   } else {
-    // 别做事项使用标准禁止符号：圆圈加斜杠，比叉号更醒目、也没有歧义。
-    ctx.arc(iconX, iconY, 8.5, 0, Math.PI * 2);
+    // 别做事项使用高对比度的标准禁止符号：加粗圆圈加斜杠，深红底米白符号。
+    ctx.strokeStyle = box.ink;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(iconX, iconY, 17, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
-    ctx.moveTo(iconX + 6, iconY - 6);
-    ctx.lineTo(iconX - 6, iconY + 6);
+    ctx.moveTo(iconX + 12, iconY - 12);
+    ctx.lineTo(iconX - 12, iconY + 12);
     ctx.stroke();
   }
   ctx.restore();
@@ -186,7 +189,7 @@ function drawBox(ctx, box) {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.font = font(500, 31, 'body');
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = box.bodyInk || COLORS.ink;
     lines.forEach((line, lineIndex) => {
       ctx.fillText(line, textX, itemTop + lineIndex * 48 + 1);
     });

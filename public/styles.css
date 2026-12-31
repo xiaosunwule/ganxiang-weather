@@ -4466,8 +4466,9 @@ svg {
 }
 
 .apc-dont {
-  border-color: rgba(155, 74, 35, 0.14);
-  background: #fbece2;
+  border-color: #84231e;
+  background: #b9382e;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 240, 0.18), 0 5px 14px rgba(132, 35, 30, 0.18);
 }
 
 .apc-box h4 {
@@ -4481,7 +4482,16 @@ svg {
 }
 
 .apc-dont h4 {
-  color: #9b4a23;
+  color: #fffaf0;
+  font-weight: 800;
+}
+
+.apc-dont h4 .apc-ban-icon {
+  width: 23px;
+  height: 23px;
+  flex: 0 0 auto;
+  color: #fffaf0;
+  stroke-width: 2.35;
 }
 
 .apc-mark {
@@ -4498,7 +4508,8 @@ svg {
 }
 
 .apc-dont .apc-mark {
-  background: #9b4a23;
+  background: #fffaf0;
+  color: #a52b24;
 }
 
 .apc-box ol {
@@ -4539,8 +4550,13 @@ svg {
 }
 
 .apc-dont .apc-item-no {
-  background: rgba(155, 74, 35, 0.14);
-  color: #9b4a23;
+  background: rgba(255, 250, 240, 0.17);
+  color: #fffaf0;
+}
+
+.apc-dont li {
+  color: #fffaf0;
+  font-weight: 500;
 }
 
 .apc-remember {

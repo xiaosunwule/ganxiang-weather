@@ -178,6 +178,41 @@ test("天气预报类问题说明能力边界并返回可点击官方链接，�
   });
 });
 
+test("切换任意地级市后，本地风险问答与快捷追问都属于当前城市", async () => {
+  await withServer(async (base) => {
+    const catalog = await (await fetch(`${base}/api/catalog`)).json();
+    const localPrompt = catalog.featuredQuestions.find((item) => item.localRisk);
+    assert.ok(localPrompt);
+    assert.match(localPrompt.text, /所在城市/);
+    assert.doesNotMatch(localPrompt.text, /南昌/);
+    const oldHistory = [
+      { role: "user", content: "南昌常见的灾害有哪些？" },
+      { role: "assistant", content: "南昌市：这份天气风险清单请收好" },
+    ];
+    for (const city of catalog.cities) {
+      const result = await ask(base, { question: "常见的灾害有哪些？", city: city.id, history: oldHistory });
+      assert.equal(result.response.status, 200, city.name);
+      assert.equal(result.payload.meta.intent, "city", city.name);
+      assert.equal(result.payload.meta.localRisk, true, city.name);
+      assert.equal(result.payload.meta.effectiveQuestion, "常见的灾害有哪些？", city.name);
+      assert.match(result.payload.answer.headline, new RegExp(city.name), city.name);
+      assert.match(result.payload.answer.lead, new RegExp(city.intro.slice(0, 6)), city.name);
+      assert.ok(result.payload.answer.sections.some((section) => section.title === "本地一句话"), city.name);
+      assert.ok(result.payload.followups.every((item) => item.includes(city.shortName) || !item.includes("常见的灾害")), city.name);
+      if (city.id !== "nanchang") assert.doesNotMatch(result.payload.answer.headline, /南昌/, city.name);
+    }
+
+    // 原句明确点名城市时，仍优先按原句回答。
+    const named = await ask(base, { question: "南昌常见的灾害有哪些？", city: "jiujiang" });
+    assert.equal(named.payload.meta.intent, "city");
+    assert.match(named.payload.answer.headline, /南昌市/);
+
+    const appSource = await (await fetch(`${base}/app.js`)).text();
+    assert.match(appSource, /message\.role === 'assistant' && message\.answer && message\.cityId === state\.cityId/);
+    assert.match(appSource, /if \(message\.cityId !== state\.cityId\) return false;/);
+  });
+});
+
 test("请求限流生效", async () => {
   await withServer(async (base) => {
     const first = await ask(base, { question: "暴雨红色预警怎么办？" });

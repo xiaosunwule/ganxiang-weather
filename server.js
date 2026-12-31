@@ -12,6 +12,8 @@ import {
   buildLocalAnswer,
   normalizeLLMAnswer,
   followupsFor,
+  detectCity,
+  isLocalRiskQuery,
 } from "./lib/planner.js";
 import { getLLMConfig, askLLM, LLMError } from "./lib/llm.js";
 import { createResearchRouter } from "./lib/research/router.js";
@@ -93,7 +95,7 @@ const FEATURED_QUESTIONS = [
   { text: "打雷时在户外怎么办？", label: "雷电避险", hint: "树下、亭子里都不安全", icon: "bolt" },
   { text: "寒潮来了要准备什么？", label: "寒潮防御", hint: "保暖、防冻、防中毒", icon: "snow" },
   { text: "江西不沿海，为什么还要防台风？", label: "台风影响江西", hint: "不只看登陆点", icon: "typhoon" },
-  { text: "南昌常见的灾害有哪些？", label: "本地风险", hint: "看看你所在的城市", icon: "pin" },
+  { text: "我所在城市常见的灾害有哪些？", label: "本地风险", hint: "按当前选择的城市回答", icon: "pin", localRisk: true },
 ];
 
 const MIME_TYPES = {
@@ -208,23 +210,28 @@ function sanitizeHistory(history) {
  * 极短的追问（“那橙色呢”“孩子呢”）会把上一个用户问题带进来检索；
  * 如果当前问题本身已经包含灾害或等级信息，优先按当前问题理解。
  */
-export function contextualizeQuestion(question, history) {
+export function contextualizeQuestion(question, history, cities = []) {
   const previousUser = [...history].reverse().find((item) => item.role === "user")?.content;
   if (!previousUser) return question;
   const q = compact(question);
   const isFollowUp = q.length <= 12 || /^(?:那|那么|这|它|还有|如果|再|然后|换成|要是|可是|但是)/.test(q);
   if (!isFollowUp) return question;
+  // 泛本地风险问题要使用当前选择的城市；旧对话里的“南昌”不能覆盖它。
+  if (isLocalRiskQuery(question)) return question;
+  // 已经点名城市的追问也不需要拼接上一轮的问题。
+  if (cities.length && detectCity(question, cities)) return question;
   const alreadySpecific = /(?:暴雨|雷电|高温|寒潮|台风|大风|大雾|冰雹|强对流)/.test(q);
   if (alreadySpecific) return question;
   return `${previousUser} ${question}`;
 }
 
-function makeIntent(analysis) {
+function makeIntent(analysis, selectedCity) {
   if (analysis.weatherLookup) return { type: "faq", faqId: "official-channels", guardrail: true, weatherLookup: analysis.weatherLookup };
   if (analysis.realtime) return { type: "faq", faqId: "official-channels", guardrail: true };
   if (analysis.faqId) return { type: "faq", faqId: analysis.faqId };
   if (analysis.primaryHazard) return { type: "hazard", hazardId: analysis.primaryHazard.id };
   if (analysis.city) return { type: "city", cityId: analysis.city.id };
+  if (analysis.localRisk) return { type: "city", cityId: selectedCity.id };
   return { type: "fallback" };
 }
 
@@ -308,10 +315,10 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
     }
     const history = sanitizeHistory(body.history);
     const selectedCity = data.cities.find((c) => c.id === body.city) || defaultCity;
-    const effectiveQuestion = contextualizeQuestion(question, history);
+    const effectiveQuestion = contextualizeQuestion(question, history, data.cities);
     const analysis = analyzeQuery(effectiveQuestion, { hazards: data.hazards, cities: data.cities });
     const contextCity = analysis.city || selectedCity;
-    const intent = makeIntent(analysis);
+    const intent = makeIntent(analysis, selectedCity);
 
     const retrieved = index.search(effectiveQuestion, {
       limit: 6,
@@ -341,6 +348,7 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       guardrail: Boolean(intent.guardrail),
       weatherLookupType: intent.weatherLookup?.type || null,
       weatherLookupLabel: intent.weatherLookup?.label || null,
+      localRisk: Boolean(analysis.localRisk),
       question: question.slice(0, 300),
       effectiveQuestion: effectiveQuestion.slice(0, 600),
       retrieved: local.grounding.docs,
