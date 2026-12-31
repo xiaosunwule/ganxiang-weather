@@ -3,38 +3,39 @@
    暖纸色 + 深松绿 + 预警色，公共服务气质，不使用外部字体与图片资源。
    ========================================================================== */
 
+/* 颜色、字体、圆角、阴影全部来自 tokens.css；这里只保留旧变量名的映射。 */
 :root {
-  --bg: #f4f0e5;
-  --bg-soft: #ece8dc;
-  --surface: #fffdf8;
-  --surface-soft: #faf7ee;
-  --ink: #12302a;
-  --ink-soft: #334f47;
-  --muted: #62766e;
-  --muted-light: #8a9b94;
-  --brand: #0d5d51;
-  --brand-deep: #0a4037;
-  --brand-bright: #177d6b;
-  --brand-soft: #dcefe6;
-  --brand-pale: #eef7f1;
-  --amber: #e59b48;
-  --amber-ink: #ad6223;
-  --amber-soft: #fbefdc;
-  --red: #c94740;
-  --red-soft: #fae8e3;
-  --orange: #d57b2b;
-  --orange-soft: #fcefdf;
-  --yellow: #d3a62c;
-  --yellow-soft: #fbf4da;
-  --blue: #337eb8;
-  --blue-soft: #e8f2fa;
-  --line: rgba(18, 48, 42, 0.11);
-  --line-strong: rgba(18, 48, 42, 0.18);
-  --line-light: rgba(255, 255, 255, 0.13);
-  --shadow-card: 0 30px 70px -44px rgba(12, 64, 55, 0.46);
-  --shadow-pop: 0 22px 50px -24px rgba(10, 56, 48, 0.38);
-  --font-body: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif;
-  --font-display: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --bg: var(--color-bg);
+  --bg-soft: #E1EAF4;
+  --surface: var(--color-surface);
+  --surface-soft: #EEF3F9;
+  --ink: var(--color-text);
+  --ink-soft: #263241;
+  --muted: var(--color-muted);
+  --muted-light: #637183;
+  --brand: var(--color-primary);
+  --brand-deep: #A63516;
+  --brand-bright: var(--color-primary);
+  --brand-soft: var(--color-primary-soft);
+  --brand-pale: #FFF1EB;
+  --amber: var(--color-accent);
+  --amber-ink: var(--color-accent-strong);
+  --amber-soft: var(--color-accent-soft);
+  --red: var(--color-danger);
+  --red-soft: var(--color-danger-soft);
+  --orange: var(--color-level-orange);
+  --orange-soft: var(--color-level-orange-soft);
+  --yellow: var(--color-level-yellow);
+  --yellow-soft: var(--color-level-yellow-soft);
+  --blue: var(--color-level-blue);
+  --blue-soft: var(--color-level-blue-soft);
+  --line: var(--color-line);
+  --line-strong: #B7C6D7;
+  --line-light: rgba(255, 255, 255, 0.72);
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-lift);
+  --font-body: var(--font-sans);
+  --font-display: var(--font-sans);
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 

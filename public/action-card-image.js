@@ -4,20 +4,21 @@ const W = 1080;
 const PAD = 64;
 const CONTENT_W = W - PAD * 2;
 const COLORS = {
-  bg: '#f4eedf',
-  headerA: '#0d5d51',
-  headerB: '#0a4037',
-  paper: '#fffaf0',
-  ink: '#173a34',
-  muted: '#526e66',
-  gold: '#f0b15a',
-  goldInk: '#8b541f',
-  line: '#d9d9c9',
-  doBg: '#e2f2ec',
-  doInk: '#0d5d51',
-  dontBg: '#b9382e',
-  dontInk: '#fffaf0',
-  rememberBg: '#fff1d4',
+  bg: '#EAF0F6',
+  headerA: '#21578F',
+  headerB: '#173E6B',
+  paper: '#F7F9FC',
+  ink: '#10151C',
+  muted: '#4F5B69',
+  accentOrange: '#CC4520',
+  gold: '#FFD9C7',
+  goldInk: '#92570C',
+  line: '#D5DEE8',
+  doBg: '#E2F2E9',
+  doInk: '#185335',
+  dontBg: '#AD3716',
+  dontInk: '#FFFFFF',
+  rememberBg: '#FFF2D9',
 };
 const FONT_BODY = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif';
 const FONT_DISPLAY = '"Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif';
@@ -108,7 +109,7 @@ function measureLayout(ctx, card) {
 function drawPaperGrain(ctx, height) {
   ctx.save();
   ctx.globalAlpha = 0.035;
-  ctx.strokeStyle = '#5a6e65';
+  ctx.strokeStyle = '#6B7F95';
   ctx.lineWidth = 1;
   for (let y = 0; y < height; y += 28) {
     ctx.beginPath();
@@ -141,7 +142,7 @@ function drawBox(ctx, box) {
     ctx.arc(iconX, iconY, 21, 0, Math.PI * 2);
     ctx.fillStyle = box.ink;
     ctx.fill();
-    ctx.strokeStyle = '#fffaf0';
+    ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(iconX - 9, iconY + 1);
@@ -200,6 +201,19 @@ function drawBox(ctx, box) {
 function drawCard(ctx, card, layout) {
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, W, layout.height);
+  // 柔光底：暖桃与冷蓝两团光斑，与网页的玻璃主题一致。
+  const warm = ctx.createRadialGradient(0, layout.headerHeight + 190, 0, 0, layout.headerHeight + 190, 820);
+  warm.addColorStop(0, 'rgba(255, 217, 199, 0.78)');
+  warm.addColorStop(0.55, 'rgba(255, 217, 199, 0.24)');
+  warm.addColorStop(1, 'rgba(255, 217, 199, 0)');
+  ctx.fillStyle = warm;
+  ctx.fillRect(0, layout.headerHeight, W, layout.height - layout.headerHeight);
+  const cool = ctx.createRadialGradient(W, layout.height * 0.74, 0, W, layout.height * 0.74, 860);
+  cool.addColorStop(0, 'rgba(201, 226, 255, 0.88)');
+  cool.addColorStop(0.58, 'rgba(201, 226, 255, 0.32)');
+  cool.addColorStop(1, 'rgba(201, 226, 255, 0)');
+  ctx.fillStyle = cool;
+  ctx.fillRect(0, layout.headerHeight, W, layout.height - layout.headerHeight);
   drawPaperGrain(ctx, layout.height);
 
   // Header band
@@ -218,12 +232,12 @@ function drawCard(ctx, card, layout) {
   ctx.arc(140, layout.headerHeight + 40, 160, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  ctx.fillStyle = COLORS.gold;
+  ctx.fillStyle = COLORS.accentOrange;
   ctx.fillRect(0, layout.headerHeight - 5, W, 5);
 
   // Brand
   roundRect(ctx, PAD, 58, 64, 64, 18);
-  ctx.fillStyle = '#f8f2df';
+  ctx.fillStyle = '#FFFFFF';
   ctx.fill();
   ctx.font = font(700, 38, 'display');
   ctx.fillStyle = COLORS.headerA;
@@ -232,10 +246,10 @@ function drawCard(ctx, card, layout) {
   ctx.fillText('赣', PAD + 32, 91);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#fffaf0';
+  ctx.fillStyle = '#FFFFFF';
   ctx.font = font(700, 33, 'body');
   ctx.fillText('赣象卫士', PAD + 84, 91);
-  ctx.fillStyle = 'rgba(255,250,240,0.66)';
+  ctx.fillStyle = 'rgba(255,255,255,0.74)';
   ctx.font = font(500, 22, 'body');
   ctx.fillText('GANXIANG WEATHER · 预警行动卡', PAD + 84, 124);
 
@@ -253,19 +267,19 @@ function drawCard(ctx, card, layout) {
   ctx.textBaseline = 'alphabetic';
 
   // Kicker / signal / city / headline
-  ctx.fillStyle = '#f6d9a4';
+  ctx.fillStyle = '#FFD9C7';
   ctx.font = font(600, 27, 'body');
   ctx.fillText(card.kicker, PAD, 171);
-  ctx.fillStyle = '#fffaf0';
+  ctx.fillStyle = '#FFFFFF';
   ctx.font = font(700, 36, 'body');
   ctx.fillText(card.signalLabel, PAD, 222);
   ctx.font = font(500, 27, 'body');
   ctx.textAlign = 'right';
-  ctx.fillStyle = 'rgba(255,250,240,0.78)';
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
   ctx.fillText(card.cityLabel, W - PAD, 221);
   ctx.textAlign = 'left';
   ctx.font = font(700, 56, 'display');
-  ctx.fillStyle = '#fffaf0';
+  ctx.fillStyle = '#FFFFFF';
   ctx.textBaseline = 'top';
   layout.headlineLines.forEach((line, index) => {
     ctx.fillText(line, PAD, 254 + index * 76);
@@ -278,7 +292,7 @@ function drawCard(ctx, card, layout) {
   roundRect(ctx, PAD, remember.y, CONTENT_W, remember.height, 26);
   ctx.fillStyle = COLORS.rememberBg;
   ctx.fill();
-  ctx.fillStyle = COLORS.gold;
+  ctx.fillStyle = COLORS.accentOrange;
   roundRect(ctx, PAD, remember.y, 10, remember.height, 5);
   ctx.fill();
   ctx.font = font(700, 27, 'body');
@@ -309,7 +323,7 @@ function drawCard(ctx, card, layout) {
     ctx.fillText(line, PAD, y + index * 34);
   });
   y += layout.boundaryLines.length * 34 + 14;
-  ctx.fillStyle = '#667b72';
+  ctx.fillStyle = '#52667A';
   ctx.font = font(500, 24, 'body');
   layout.disclaimerLines.forEach((line, index) => {
     ctx.fillText(line, PAD, y + index * 36);
@@ -319,12 +333,12 @@ function drawCard(ctx, card, layout) {
   const footerY = layout.height - layout.footerHeight;
   ctx.fillStyle = COLORS.headerB;
   ctx.fillRect(0, footerY, W, layout.footerHeight);
-  ctx.fillStyle = '#fffaf0';
+  ctx.fillStyle = '#FFFFFF';
   ctx.font = font(700, 26, 'body');
   ctx.textBaseline = 'middle';
   ctx.fillText('赣象卫士 · 看懂预警，知道怎么避险', PAD, footerY + layout.footerHeight / 2);
   ctx.textAlign = 'right';
-  ctx.fillStyle = 'rgba(255,250,240,0.72)';
+  ctx.fillStyle = 'rgba(255,255,255,0.78)';
   ctx.font = font(500, 23, 'body');
   ctx.fillText('科普行动卡 · 不是官方通知', W - PAD, footerY + layout.footerHeight / 2);
   ctx.textAlign = 'left';

@@ -272,3 +272,69 @@ test("首页科普视频支持分段播放，语音权限仅开放同源页面",
     assert.equal(poster.headers.get("content-type"), "image/png");
   });
 });
+
+test("玻璃柔光主题与可访问导航：令牌、页面顺序、动效脚本和无脚本兜底", async () => {
+  await withServer(async (base) => {
+    const homeResponse = await fetch(`${base}/`);
+    assert.equal(homeResponse.status, 200);
+    const html = await homeResponse.text();
+    const tokensAt = html.indexOf('href="/tokens.css"');
+    const baseAt = html.indexOf('href="/styles.css"');
+    const glassAt = html.indexOf('href="/glass.css"');
+    const navbarAt = html.indexOf('href="/navbar.css"');
+    assert.ok(tokensAt > 0 && tokensAt < baseAt && baseAt < glassAt && glassAt < navbarAt, "theme order");
+    assert.match(html, /<body[^>]*class="[^"]*gx-v2/);
+    assert.match(html, /id="gxQuickMenu"/);
+    assert.match(html, /id="gxMenuToggle"/);
+    assert.match(html, /src="\/navbar\.js" defer/);
+    for (const id of ["understand", "ask", "signals", "cities", "sources"]) {
+      assert.match(html, new RegExp(`data-gx-tab="${id}"`), id);
+      assert.match(html, new RegExp(`id="${id}"`), id);
+    }
+
+    const tokens = await (await fetch(`${base}/tokens.css`)).text();
+    assert.match(tokens, /--color-bg:\s*#EAF0F6/);
+    assert.match(tokens, /--color-primary:\s*#CC4520/);
+    assert.match(tokens, /--color-accent:\s*#2B6CB0/);
+    assert.match(tokens, /--radius:\s*18px/);
+    assert.match(tokens, /--glass-blur:\s*blur\(20px\)/);
+    assert.match(tokens, /--font-display:\s*var\(--font-sans\)/);
+    assert.match(tokens, /radial-gradient\(circle at 20% 15%, #FFD9C7/);
+    assert.match(tokens, /radial-gradient\(circle at 85% 70%, #C9E2FF/);
+
+    const glassResponse = await fetch(`${base}/glass.css`);
+    assert.equal(glassResponse.status, 200);
+    const glass = await glassResponse.text();
+    assert.match(glass, /body\.gx-v2/);
+    assert.match(glass, /body\.research-body/);
+    assert.match(glass, /body\.admin-body/);
+    assert.match(glass, /backdrop-filter:\s*var\(--glass-blur\)/);
+
+    const navbarCss = await (await fetch(`${base}/navbar.css`)).text();
+    assert.match(navbarCss, /网页导航栏 改写自 HyperUI/);
+    assert.match(navbarCss, /--nav-indicator-x/);
+    assert.match(navbarCss, /0\.38s var\(--spring\)/);
+    assert.match(navbarCss, /:not\(\.gx-nav-ready\)\s+\.gx-quick-menu/);
+    assert.match(navbarCss, /backdrop-filter:\s*blur\(24px\)/);
+
+    const navbarJsResponse = await fetch(`${base}/navbar.js`);
+    assert.equal(navbarJsResponse.status, 200);
+    const navbarJs = await navbarJsResponse.text();
+    assert.match(navbarJs, /网页导航栏 改写自 HyperUI/);
+    assert.match(navbarJs, /^\/\*[\s\S]*?\*\/\s*\(\(\) => \{/);
+    assert.match(navbarJs, /scrollToTarget/);
+    assert.match(navbarJs, /aria-current/);
+    assert.match(navbarJs, /classList\.add\('gx-nav-ready'\)/);
+
+    for (const route of ["/research", "/admin/research"]) {
+      const page = await (await fetch(`${base}${route}`)).text();
+      assert.match(page, /href="\/tokens\.css"/, route);
+      assert.match(page, /href="\/glass\.css"/, route);
+    }
+
+    const canvas = await (await fetch(`${base}/action-card-image.js`)).text();
+    assert.match(canvas, /bg:\s*'#EAF0F6'/);
+    assert.match(canvas, /dontBg:\s*'#AD3716'/);
+    assert.match(canvas, /dontInk:\s*'#FFFFFF'/);
+  });
+});

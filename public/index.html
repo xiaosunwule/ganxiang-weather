@@ -3,48 +3,91 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0d2f28">
+  <meta name="theme-color" content="#EAF0F6">
   <meta name="description" content="赣象卫士把气象预警翻译成听得懂、用得上的避险行动：先看懂、马上做、别踩坑，还能做一张全家都能看懂的行动卡。">
   <title>赣象卫士｜看见颜色，读懂下一步</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/tokens.css">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/home.css">
+  <link rel="stylesheet" href="/glass.css">
+  <link rel="stylesheet" href="/navbar.css">
   <script type="module" src="/app.js"></script>
   <script type="module" src="/research-bridge.js"></script>
 </head>
 <body class="gx-v2">
   <a class="skip-link" href="#ask">跳到智能问答</a>
 
-  <header class="site-header gx-header">
-    <div class="container header-inner">
-      <a class="brand" href="#top" aria-label="赣象卫士首页">
-        <svg class="brand-mark" viewBox="0 0 48 48" role="img" aria-hidden="true">
-          <rect width="48" height="48" rx="12" fill="#f5e9cb"/>
-          <path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#0d3a31"/>
-          <path d="M16.7 25.6c-1.9 0-3.4-1.5-3.4-3.4s1.5-3.4 3.4-3.4c.6-3 3.1-5.3 6.3-5.3 2.8 0 5.2 1.8 6.1 4.3h.5c2.2 0 4 1.8 4 4s-1.8 3.8-4 3.8h-12.9Z" fill="#f5e9cb"/>
-          <path d="m20.5 29.4-3 5.7h3.1l-.9 5.1 4.9-6.7h-3.1l1.3-4.1h-2.3Z" fill="#e9784c"/>
-          <circle cx="29.6" cy="31" r="1.5" fill="#7ec8b7"/>
-        </svg>
-        <span class="brand-text"><strong>赣象卫士</strong><small>GANXIANG WEATHER</small></span>
-      </a>
+  <header class="site-header gx-header gx-navbar" id="siteHeader">
+    <div class="gx-topbar">
+      <div class="gx-topbar-inner">
+        <a class="brand gx-brand" href="#top" aria-label="赣象卫士首页">
+          <svg class="brand-mark" viewBox="0 0 48 48" role="img" aria-hidden="true">
+            <rect width="48" height="48" rx="13" fill="#FFFFFF"/>
+            <path d="M24 7.8 37 12.8v10.6c0 7.9-4.9 12.6-13 16-8.1-3.4-13-8.1-13-16V12.8L24 7.8Z" fill="#2B6CB0"/>
+            <path d="M16.7 25.6c-1.9 0-3.4-1.5-3.4-3.4s1.5-3.4 3.4-3.4c.6-3 3.1-5.3 6.3-5.3 2.8 0 5.2 1.8 6.1 4.3h.5c2.2 0 4 1.8 4 4s-1.8 3.8-4 3.8h-12.9Z" fill="#FFFFFF"/>
+            <path d="m20.5 29.4-3 5.7h3.1l-.9 5.1 4.9-6.7h-3.1l1.3-4.1h-2.3Z" fill="#FFB596"/>
+            <circle cx="29.6" cy="31" r="1.5" fill="#BFE0FF"/>
+          </svg>
+          <span class="brand-text"><strong>赣象卫士</strong><small>GANXIANG WEATHER</small></span>
+        </a>
 
-      <nav class="main-nav" aria-label="主导航">
-        <a href="#understand">先看懂</a>
-        <a href="#ask">智能问答</a>
-        <a href="#signals">预警信号</a>
-        <a href="#cities">城市风险</a>
-        <a href="#sources">知识来源</a>
+        <nav class="gx-nav-tabs" aria-label="主导航">
+          <a class="gx-nav-tab is-current" href="#understand" data-gx-tab="understand">先看懂</a>
+          <a class="gx-nav-tab" href="#ask" data-gx-tab="ask">智能问答</a>
+          <a class="gx-nav-tab" href="#signals" data-gx-tab="signals">预警信号</a>
+          <a class="gx-nav-tab" href="#cities" data-gx-tab="cities">城市风险</a>
+          <a class="gx-nav-tab" href="#sources" data-gx-tab="sources">知识来源</a>
+          <span class="gx-nav-indicator" aria-hidden="true"></span>
+        </nav>
+
+        <div class="gx-topbar-actions">
+          <span class="mode-pill" id="modePill" title="当前回答模式"><i></i><span>正在连接</span></span>
+          <button class="text-size-btn" id="largeTextBtn" type="button" aria-pressed="false" title="切换大字模式">
+            <span aria-hidden="true">A+</span><span>大字</span>
+          </button>
+          <a class="gx-topbar-cta" href="#ask">问一句</a>
+          <button class="gx-menu-toggle" id="gxMenuToggle" type="button" aria-label="打开快捷菜单" aria-expanded="false" aria-controls="gxQuickMenu">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="gx-quick-menu" id="gxQuickMenu" aria-label="快捷菜单">
+      <div class="gx-quick-head">
+        <div><span class="gx-quick-kicker">快捷入口</span><strong>想先了解哪一块？</strong></div>
+        <span class="gx-quick-shortcut">按 Esc 收起</span>
+      </div>
+      <nav class="gx-quick-links" aria-label="页面快捷入口">
+        <a href="#understand" data-gx-quick-link="understand">
+          <span class="gx-quick-icon is-play" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 7 8 5-8 5V7Z"/></svg></span>
+          <span><strong>先看懂</strong><small>1 分钟看懂暴雨红色预警</small></span>
+        </a>
+        <a href="#ask" data-gx-quick-link="ask">
+          <span class="gx-quick-icon is-chat" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 6h14v10H9l-4 3V6Z"/><path d="M9 10h6M9 13h4"/></svg></span>
+          <span><strong>智能问答</strong><small>可以打字，也可以直接说</small></span>
+        </a>
+        <a href="#signals" data-gx-quick-link="signals">
+          <span class="gx-quick-icon is-alert" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 4 9 16H3L12 4Z"/><path d="M12 10v4M12 17h.01"/></svg></span>
+          <span><strong>预警信号</strong><small>红橙黄蓝，到底有多急</small></span>
+        </a>
+        <a href="#cities" data-gx-quick-link="cities">
+          <span class="gx-quick-icon is-city" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s6-5.2 6-11a6 6 0 1 0-12 0c0 5.8 6 11 6 11Z"/><circle cx="12" cy="10" r="2"/></svg></span>
+          <span><strong>城市风险</strong><small>找到你所在的江西地市</small></span>
+        </a>
+        <a href="#sources" data-gx-quick-link="sources">
+          <span class="gx-quick-icon is-book" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 5h9a3 3 0 0 1 3 3v11H8a3 3 0 0 1-3-3V5Z"/><path d="M8 19a3 3 0 0 1 3-3h6M10 9h4"/></svg></span>
+          <span><strong>知识来源</strong><small>每句话，都能找到出处</small></span>
+        </a>
       </nav>
-
-      <div class="header-tools">
-        <span class="mode-pill" id="modePill" title="当前回答模式"><i></i><span>正在连接</span></span>
-        <button class="text-size-btn" id="largeTextBtn" type="button" aria-pressed="false" title="切换大字模式">
-          <span aria-hidden="true">A+</span><span>大字</span>
-        </button>
+      <div class="gx-quick-foot">
         <span class="ai-header-badge" title="本作品部分内容由人工智能辅助生成">部分 AI 生成</span>
+        <a href="/research">参与匿名调研 <span aria-hidden="true">→</span></a>
       </div>
     </div>
   </header>
+  <button class="gx-menu-scrim" id="gxMenuScrim" type="button" tabindex="-1" aria-label="关闭快捷菜单" hidden></button>
 
   <main id="top">
     <section class="hero gx-hero" aria-labelledby="heroTitle">
@@ -411,5 +454,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <div class="sr-only" id="liveRegion" aria-live="assertive"></div>
+  <script src="/navbar.js" defer></script>
 </body>
 </html>

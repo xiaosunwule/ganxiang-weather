@@ -7,24 +7,24 @@
    ========================================================================== */
 
 body.gx-v2 {
-  --bg: #f5edde;
-  --surface: #fffaf0;
-  --surface-soft: #f8f1e2;
-  --ink: #102f27;
-  --ink-soft: #29483f;
-  --muted: #586d63;
-  --muted-light: #7e8f86;
-  --brand: #0e5142;
-  --brand-deep: #082f28;
-  --brand-bright: #19745e;
-  --brand-soft: #d8eade;
-  --brand-pale: #ebf4ec;
-  --amber: #e09a42;
-  --amber-ink: #97521e;
-  --amber-soft: #fae9ce;
-  --line: rgba(15, 52, 43, 0.13);
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-soft: #EEF3F9;
+  --ink: var(--color-text);
+  --ink-soft: #263241;
+  --muted: var(--color-muted);
+  --muted-light: #637183;
+  --brand: var(--color-primary);
+  --brand-deep: #A63516;
+  --brand-bright: var(--color-primary);
+  --brand-soft: var(--color-primary-soft);
+  --brand-pale: #FFF1EB;
+  --amber: var(--color-accent);
+  --amber-ink: var(--color-accent-strong);
+  --amber-soft: var(--color-accent-soft);
+  --line: var(--color-line);
   overflow-x: clip;
-  background: var(--bg);
+  background: var(--page-backdrop);
   color: var(--ink);
 }
 
@@ -34,12 +34,12 @@ html:has(body.gx-v2) {
 }
 
 body.gx-v2 ::selection {
-  background: #f3c575;
-  color: #102f27;
+  background: var(--color-accent-soft);
+  color: var(--color-text);
 }
 
 body.gx-v2 :where(a, button, select, textarea, input):focus-visible {
-  outline: 3px solid #e89e46;
+  outline: 3px solid var(--color-accent);
   outline-offset: 3px;
 }
 

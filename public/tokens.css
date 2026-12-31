@@ -1,0 +1,105 @@
+/* ==========================================================================
+   赣象卫士 · 玻璃柔光主题令牌
+   所有页面从这里取色、字体、圆角、阴影与玻璃材质；正文始终使用深色实底。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* 品牌与语义色 */
+  --color-bg: #EAF0F6;
+  --color-surface: #F7F9FC;
+  --color-surface-solid: #F7F9FC;
+  --color-text: #10151C;
+  --color-muted: #4F5B69;
+  --color-line: #D5DEE8;
+  --color-primary: #CC4520;
+  --color-primary-hover: #AD3716;
+  --color-primary-soft: #FFE6DC;
+  --color-on-primary: #FFFFFF;
+  --color-accent: #2B6CB0;
+  --color-accent-strong: #21578F;
+  --color-accent-soft: #E0ECFA;
+  --color-success: #236A46;
+  --color-success-soft: #E2F2E9;
+  --color-warning: #92570C;
+  --color-warning-soft: #FFF2D9;
+  --color-danger: #B42318;
+  --color-danger-soft: #FDE7E1;
+
+  /* 气象预警等级：保留公众熟悉的蓝黄橙红含义 */
+  --color-level-blue: #2B78B5;
+  --color-level-blue-soft: #E2EFFB;
+  --color-level-yellow: #B8840B;
+  --color-level-yellow-soft: #FFF4D4;
+  --color-level-orange: #D1671B;
+  --color-level-orange-soft: #FFEBD9;
+  --color-level-red: #C03A2B;
+  --color-level-red-soft: #FBE4DF;
+
+  /* 字体：清晰、现代、适合老人和高年级学生；标题与正文同一套中文无衬线 */
+  --font-sans: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-body: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-title: var(--font-sans);
+  --font-weight-title: 600;
+  --font-weight-body: 400;
+  --font-weight-strong: 600;
+
+  /* 圆角与阴影 */
+  --radius: 18px;
+  --radius-sm: 12px;
+  --radius-xs: 10px;
+  --radius-pill: 999px;
+  --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
+  --shadow-lift: 0 16px 40px rgba(16, 21, 28, 0.14);
+  --shadow-soft: 0 4px 16px rgba(16, 21, 28, 0.06);
+
+  /* 柔光底与毛玻璃：只用于浮层、卡片、标签栏 */
+  --glow-warm: radial-gradient(circle at 20% 15%, #FFD9C7 0, transparent 45%);
+  --glow-cool: radial-gradient(circle at 85% 70%, #C9E2FF 0, transparent 50%);
+  --glow-soft: radial-gradient(circle at 72% 6%, rgba(255, 244, 220, 0.85) 0, transparent 34%);
+  --page-backdrop: var(--glow-warm), var(--glow-cool), var(--glow-soft), var(--color-bg);
+  --glass-bg: rgba(247, 249, 252, 0.72);
+  --glass-bg-strong: rgba(247, 249, 252, 0.86);
+  --glass-border: 1px solid rgba(255, 255, 255, 0.82);
+  --glass-blur: blur(20px);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+
+  /* 交互与无障碍 */
+  --focus-ring: 0 0 0 4px rgba(43, 108, 176, 0.26);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: linear(0, .07, .245, .475, .716, .931, 1.1, 1.212, 1.267, 1.272, 1.239, 1.184, 1.118, 1.054, .999, .958, .934, .925, .928, .94, .956, .975, .992, 1.005, 1.015, 1.02, 1.021, 1.019, 1.015, 1.01, 1.005, 1.001, .997, .995, .994, .994, .995, .996, .998, .999, 1);
+
+  /* 兼容旧页面变量名：全部指向新令牌，避免旧配色泄漏 */
+  --bg: var(--color-bg);
+  --bg-soft: #E1EAF4;
+  --surface: var(--color-surface);
+  --surface-soft: #EEF3F9;
+  --ink: var(--color-text);
+  --ink-soft: #263241;
+  --muted: var(--color-muted);
+  --muted-light: #637183;
+  --brand: var(--color-primary);
+  --brand-deep: #A63516;
+  --brand-bright: var(--color-primary);
+  --brand-soft: var(--color-primary-soft);
+  --brand-pale: #FFF1EB;
+  --amber: var(--color-accent);
+  --amber-ink: var(--color-accent-strong);
+  --amber-soft: var(--color-accent-soft);
+  --red: var(--color-danger);
+  --red-soft: var(--color-danger-soft);
+  --orange: var(--color-level-orange);
+  --orange-soft: var(--color-level-orange-soft);
+  --yellow: var(--color-level-yellow);
+  --yellow-soft: var(--color-level-yellow-soft);
+  --blue: var(--color-level-blue);
+  --blue-soft: var(--color-level-blue-soft);
+  --line: var(--color-line);
+  --line-strong: #B7C6D7;
+  --line-light: rgba(255, 255, 255, 0.72);
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-lift);
+  --grid-line: rgba(43, 108, 176, 0.07);
+}
