@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import zlib from "node:zlib";
+import fs from "node:fs";
 import { createApp } from "../server.js";
 
 const localConfig = { enabled: false, apiKey: "", baseUrl: "", model: "", timeoutMs: 5000 };
@@ -24,6 +27,18 @@ async function ask(base, body, headers = {}) {
   let payload = null;
   try { payload = await response.json(); } catch { /* ignore */ }
   return { response, payload };
+}
+
+function rawGet(base, pathname, { method = "GET", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(`${base}${pathname}`, { method, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 test("目录接口、健康检查与首页安全响应头", async () => {
@@ -267,9 +282,9 @@ test("首页科普视频支持分段播放，语音权限仅开放同源页面",
     assert.equal(invalid.status, 416);
     assert.equal(invalid.headers.get("content-range"), `bytes */${total}`);
 
-    const poster = await fetch(`${base}/media/explainer-poster.png`);
+    const poster = await fetch(`${base}/media/explainer-poster.webp`);
     assert.equal(poster.status, 200);
-    assert.equal(poster.headers.get("content-type"), "image/png");
+    assert.equal(poster.headers.get("content-type"), "image/webp");
   });
 });
 
@@ -337,4 +352,87 @@ test("玻璃柔光主题与可访问导航：令牌、页面顺序、动效脚�
     assert.match(canvas, /dontBg:\s*'#AD3716'/);
     assert.match(canvas, /dontInk:\s*'#FFFFFF'/);
   });
+});
+
+test("首屏加速：静态资源和目录使用 Brotli/Gzip 压缩，带 ETag 与缓存策略", async () => {
+  await withServer(async (base) => {
+    const fileSize = fs.statSync(new URL("../public/glass.css", import.meta.url)).size;
+    const br = await rawGet(base, "/glass.css", { headers: { "Accept-Encoding": "gzip, br" } });
+    assert.equal(br.status, 200);
+    assert.equal(br.headers["content-encoding"], "br");
+    assert.match(br.headers.vary, /Accept-Encoding/i);
+    assert.match(br.headers["cache-control"], /max-age=3600/);
+    assert.equal(Number(br.headers["content-length"]), br.body.length);
+    assert.ok(br.body.length < fileSize * 0.35, "Brotli 应显著减小 CSS");
+    assert.equal(zlib.brotliDecompressSync(br.body).length, fileSize);
+    assert.ok(br.headers.etag);
+
+    const gz = await rawGet(base, "/glass.css", { headers: { "Accept-Encoding": "gzip" } });
+    assert.equal(gz.status, 200);
+    assert.equal(gz.headers["content-encoding"], "gzip");
+    assert.equal(gz.body[0], 0x1f);
+    assert.equal(gz.body[1], 0x8b);
+    assert.ok(gz.body.length < fileSize * 0.4, "Gzip 应显著减小 CSS");
+    assert.equal(zlib.gunzipSync(gz.body).length, fileSize);
+
+    const identity = await rawGet(base, "/glass.css", { headers: { "Accept-Encoding": "identity" } });
+    assert.equal(identity.headers["content-encoding"], undefined);
+    assert.equal(identity.body.length, fileSize);
+    assert.equal(identity.headers["content-length"], String(fileSize));
+
+    const notModified = await rawGet(base, "/glass.css", {
+      headers: { "Accept-Encoding": "br", "If-None-Match": br.headers.etag },
+    });
+    assert.equal(notModified.status, 304);
+    assert.equal(notModified.body.length, 0);
+
+    const catalog = await rawGet(base, "/api/catalog", { headers: { "Accept-Encoding": "br" } });
+    assert.equal(catalog.status, 200);
+    assert.equal(catalog.headers["content-encoding"], "br");
+    assert.equal(Number(catalog.headers["content-length"]), catalog.body.length);
+    assert.ok(catalog.body.length < 45_000, "目录应压缩到原始 118KB 的小部分");
+    assert.match(catalog.headers["cache-control"], /public, max-age=300/);
+    assert.ok(catalog.headers.etag);
+    const parsed = JSON.parse(zlib.brotliDecompressSync(catalog.body).toString("utf8"));
+    assert.equal(parsed.cities.length, 11);
+    assert.equal(parsed.hazards.length, 18);
+
+    const catalogNotModified = await rawGet(base, "/api/catalog", {
+      headers: { "Accept-Encoding": "br", "If-None-Match": catalog.headers.etag },
+    });
+    assert.equal(catalogNotModified.status, 304);
+    assert.equal(catalogNotModified.body.length, 0);
+
+    const videoHead = await rawGet(base, "/media/explainer.mp4", {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "br" },
+    });
+    assert.equal(videoHead.status, 200);
+    assert.equal(videoHead.headers["content-encoding"], undefined);
+    assert.equal(videoHead.headers["accept-ranges"], "bytes");
+    assert.match(videoHead.headers["cache-control"], /max-age=2592000/);
+  });
+});
+
+test("高并发基础：同一出口 IP 下按匿名设备独立限流，互不误伤", async () => {
+  await withServer(async (base) => {
+    const firstClient = { "X-Client-Id": "gx-aaaaaaaaaaaaaaaa1111" };
+    const secondClient = { "X-Client-Id": "gx-bbbbbbbbbbbbbbbb2222" };
+    const a1 = await ask(base, { question: "暴雨红色预警怎么办？" }, firstClient);
+    const a2 = await ask(base, { question: "雷电橙色预警怎么办？" }, firstClient);
+    const a3 = await ask(base, { question: "高温红色预警怎么办？" }, firstClient);
+    assert.equal(a1.response.status, 200);
+    assert.equal(a2.response.status, 200);
+    assert.equal(a3.response.status, 429);
+    assert.equal(a3.payload.error.code, "rate_limited");
+
+    const b1 = await ask(base, { question: "暴雨红色预警怎么办？" }, secondClient);
+    assert.equal(b1.response.status, 200, "另一名匿名访客不应被前一人的额度拖累");
+    assert.equal(b1.payload.answer.signal.label, "暴雨红色预警");
+
+    const appSource = await (await fetch(`${base}/app.js`)).text();
+    assert.match(appSource, /'X-Client-Id': browserClientId/);
+    const researchSource = await (await fetch(`${base}/research.js`)).text();
+    assert.match(researchSource, /"X-Client-Id": browserClientId/);
+  }, { rateLimit: 2 });
 });

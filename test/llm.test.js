@@ -70,18 +70,22 @@ async function startFakeLLM(responder) {
         return;
       }
       const reply = responder({ body, count: captured.length });
-      res.writeHead(reply.status || 200, { "Content-Type": "application/json" });
-      if (reply.raw !== undefined) {
-        res.end(reply.raw);
-        return;
-      }
-      res.end(JSON.stringify({
-        id: "chatcmpl-test",
-        object: "chat.completion",
-        model: reply.model || "fake-model-1",
-        choices: [{ index: 0, message: { role: "assistant", content: reply.content }, finish_reason: "stop" }],
-        usage: { prompt_tokens: 321, completion_tokens: 123, total_tokens: 444 },
-      }));
+      const sendReply = () => {
+        res.writeHead(reply.status || 200, { "Content-Type": "application/json" });
+        if (reply.raw !== undefined) {
+          res.end(reply.raw);
+          return;
+        }
+        res.end(JSON.stringify({
+          id: "chatcmpl-test",
+          object: "chat.completion",
+          model: reply.model || "fake-model-1",
+          choices: [{ index: 0, message: { role: "assistant", content: reply.content }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 321, completion_tokens: 123, total_tokens: 444 },
+        }));
+      };
+      if (reply.delayMs) setTimeout(sendReply, reply.delayMs);
+      else sendReply();
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -92,7 +96,7 @@ async function startFakeLLM(responder) {
   };
 }
 
-async function withConfiguredApp(upstreamBaseUrl, fn, extraConfig = {}) {
+async function withConfiguredApp(upstreamBaseUrl, fn, extraConfig = {}, appOptions = {}) {
   const config = {
     enabled: true,
     apiKey: "test-secret",
@@ -101,7 +105,7 @@ async function withConfiguredApp(upstreamBaseUrl, fn, extraConfig = {}) {
     timeoutMs: 5000,
     ...extraConfig,
   };
-  const { server } = createApp({ config, rateLimit: 0, logger: {} });
+  const { server } = createApp({ config, rateLimit: 0, logger: {}, ...appOptions });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
@@ -219,6 +223,30 @@ test("上游鉴权失败时自动降级，且不会把密钥或原始错误泄�
       assert.equal(JSON.stringify(payload).includes("wrong-secret"), false);
       assert.equal(JSON.stringify(payload).includes("test-secret"), false);
     }, { apiKey: "wrong-secret" });
+  } finally {
+    await new Promise((resolve) => fake.server.close(resolve));
+  }
+});
+
+test("并发保护：大模型回答达到并发上限时快速提示稍后重试，完成后恢复", async () => {
+  const fake = await startFakeLLM(() => ({ content: goodModelJson(), delayMs: 220 }));
+  try {
+    await withConfiguredApp(fake.baseUrl, async (base) => {
+      const first = postAsk(base, { question: "暴雨红色预警怎么办？", city: "jiujiang" });
+      const second = postAsk(base, { question: "雷电橙色预警怎么办？", city: "jiujiang" });
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      const third = await postAsk(base, { question: "高温红色预警怎么办？", city: "jiujiang" });
+      assert.equal(third.response.status, 503);
+      assert.equal(third.payload.error.code, "busy");
+      assert.equal(third.response.headers.get("retry-after"), "2");
+      const completed = await Promise.all([first, second]);
+      assert.ok(completed.every((item) => item.response.status === 200));
+      assert.equal(fake.captured.length, 2, "被并发保护拦下的请求不应发到上游");
+
+      const recovered = await postAsk(base, { question: "暴雨红色预警怎么办？", city: "jiujiang" });
+      assert.equal(recovered.response.status, 200);
+      assert.equal(recovered.payload.mode, "llm");
+    }, {}, { maxConcurrentAsks: 2 });
   } finally {
     await new Promise((resolve) => fake.server.close(resolve));
   }

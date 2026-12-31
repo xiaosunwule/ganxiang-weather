@@ -4,6 +4,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
+import { promisify } from "node:util";
+
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 
 import { compact, safeText } from "./lib/text.js";
 import { buildDocuments, BM25Index, toPromptContext, resolveCitations } from "./lib/retrieval.js";
@@ -116,6 +121,50 @@ const MIME_TYPES = {
   ".webm": "video/webm",
 };
 
+const STATIC_COMPRESSIBLE = new Set([".html", ".css", ".js", ".mjs", ".json", ".svg", ".txt", ".webmanifest"]);
+const STATIC_MIN_COMPRESS_BYTES = 1024;
+const STATIC_CACHE_MAX_ENTRIES = 100;
+const STATIC_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const ACCEPTED_ENCODINGS = ["br", "gzip"];
+
+function preferredEncoding(req, rawBytes, minBytes = 1024) {
+  if (!rawBytes || rawBytes < minBytes) return null;
+  const header = String(req?.headers?.["accept-encoding"] || "");
+  for (const encoding of ACCEPTED_ENCODINGS) {
+    if (new RegExp(`(?:^|,)\\s*${encoding}(?:\\s*;\\s*q=(?!0(?:\\.0*)?(?:,|$))[0-9.]+)?(?:,|$)`).test(header)) return encoding;
+  }
+  return null;
+}
+
+function encodeCompressed(raw, encoding, { fast = false } = {}) {
+  if (encoding === "br") {
+    return zlib.brotliCompressSync(raw, {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: fast ? 3 : 5,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      },
+    });
+  }
+  return zlib.gzipSync(raw, { level: fast ? 4 : 6 });
+}
+
+function strongEtag(buffer) {
+  return `"${crypto.createHash("sha256").update(buffer).digest("base64url").slice(0, 24)}"`;
+}
+
+function etagMatches(req, etag) {
+  const header = String(req?.headers?.["if-none-match"] || "");
+  return header.split(",").some((value) => value.trim() === etag || value.trim() === `W/${etag}`);
+}
+
+function staticCacheControl(ext) {
+  if (ext === ".html") return "no-cache";
+  if ([".mp4", ".webm", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff2"].includes(ext)) {
+    return "public, max-age=2592000, stale-while-revalidate=604800";
+  }
+  return "public, max-age=3600, stale-while-revalidate=86400";
+}
+
 function securityHeaders(contentType = "") {
   return {
     "Content-Type": contentType,
@@ -141,11 +190,19 @@ function securityHeaders(contentType = "") {
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
-  const body = JSON.stringify(payload);
+  const raw = Buffer.from(JSON.stringify(payload), "utf8");
+  const encoding = preferredEncoding(res.req, raw.length, 2048);
+  let body = raw;
+  if (encoding) {
+    try { body = encodeCompressed(raw, encoding, { fast: true }); } catch { body = raw; }
+  }
+  const effectiveEncoding = body !== raw ? encoding : null;
   res.writeHead(status, {
     ...securityHeaders("application/json; charset=utf-8"),
     "Cache-Control": "no-store",
     "Content-Length": Buffer.byteLength(body),
+    ...(effectiveEncoding ? { "Content-Encoding": effectiveEncoding } : {}),
+    ...(raw.length >= 2048 ? { Vary: "Accept-Encoding" } : {}),
     ...extraHeaders,
   });
   res.end(body);
@@ -258,26 +315,100 @@ function modelPublicInfo(config) {
   };
 }
 
-export function createApp({ data = getData(), config = getLLMConfig(), rateLimit = 50, logger = console, researchService = null } = {}) {
+export function createApp({
+  data = getData(),
+  config = getLLMConfig(),
+  rateLimit = 50,
+  logger = console,
+  researchService = null,
+  maxConcurrentAsks: askConcurrencyLimit = Number(process.env.MAX_CONCURRENT_ASKS) || 100,
+} = {}) {
   const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs });
   const index = new BM25Index(docs);
   const defaultCity = data.cities[0];
   const requestBuckets = new Map();
   const stats = knowledgeStats(data);
   const researchRouter = createResearchRouter({ service: researchService, readJsonBody, sendJson, sendText, logger });
+  const maxConcurrentAsks = Math.max(1, Number(askConcurrencyLimit) || 100);
+  let activeAsks = 0;
+
+  // 目录内容只随部署变化：启动时序列化并预压缩一次，500 人同时打开时直接复用。
+  const catalogPayload = {
+    mode: modelPublicInfo(config),
+    cityDefault: defaultCity.id,
+    cities: data.cities,
+    hazards: data.hazards,
+    sources: data.sources,
+    stats,
+    officialChannels: OFFICIAL_CHANNELS,
+    featuredQuestions: FEATURED_QUESTIONS,
+    emergencyNumbers: [
+      { number: "110", label: "报警/紧急求助" },
+      { number: "119", label: "火警/消防救援" },
+      { number: "120", label: "医疗急救" },
+      { number: "122", label: "交通事故报警" },
+    ],
+    disclaimer: "赣象卫士提供气象灾害科普和避险建议，不接入实时天气数据，不替代当地气象台、政府部门的正式预警和应急指令。",
+    aiLabel: "部分 AI 生成 · 知识库内容请以原始权威来源核对",
+  };
+  const catalogRaw = Buffer.from(JSON.stringify(catalogPayload), "utf8");
+  const catalogEtag = strongEtag(catalogRaw);
+  const catalogEncoded = {};
+  for (const encoding of ACCEPTED_ENCODINGS) {
+    try { catalogEncoded[encoding] = encodeCompressed(catalogRaw, encoding); } catch { /* fall back to raw */ }
+  }
+
+  function sendCatalog(req, res) {
+    const shared = {
+      ...securityHeaders("application/json; charset=utf-8"),
+      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+      ETag: catalogEtag,
+      Vary: "Accept-Encoding",
+    };
+    if (etagMatches(req, catalogEtag)) {
+      res.writeHead(304, shared);
+      res.end();
+      return;
+    }
+    const encoding = preferredEncoding(req, catalogRaw.length, 1024);
+    const body = encoding && catalogEncoded[encoding] ? catalogEncoded[encoding] : catalogRaw;
+    const effectiveEncoding = body !== catalogRaw ? encoding : null;
+    res.writeHead(200, {
+      ...shared,
+      "Content-Length": body.length,
+      ...(effectiveEncoding ? { "Content-Encoding": effectiveEncoding } : {}),
+    });
+    res.end(body);
+  }
+
+  function clientKey(req) {
+    const raw = String(req.headers["x-client-id"] || "");
+    return /^gx-[A-Za-z0-9-]{12,64}$/.test(raw) ? raw : "";
+  }
 
   function allowByRateLimit(req) {
     if (!rateLimit || rateLimit <= 0) return true;
     const forwarded = process.env.TRUST_PROXY === "1" ? String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() : "";
     const ip = forwarded || req.socket.remoteAddress || "unknown";
     const now = Date.now();
-    const recent = (requestBuckets.get(ip) || []).filter((time) => now - time < 60000);
-    if (recent.length >= rateLimit) {
-      requestBuckets.set(ip, recent);
-      return false;
+    const id = clientKey(req);
+    // 浏览器按匿名设备标识独立计数，避免同一校园网 / 运营商出口 IP 的 500 人互相限流。
+    // 无标识请求保持原来的按 IP 限制；另设宽松的 IP 总量上限，防止伪造客户端标识绕过限流。
+    const limits = id
+      ? [[`client:${id}`, rateLimit], [`ip:${ip}`, Math.max(rateLimit * 40, Number(process.env.RATE_LIMIT_PER_IP_PER_MINUTE) || 3000)]]
+      : [[`ip:${ip}`, rateLimit]];
+    for (const [key, limit] of limits) {
+      const recent = (requestBuckets.get(key) || []).filter((time) => now - time < 60000);
+      if (recent.length >= limit) {
+        requestBuckets.set(key, recent);
+        return false;
+      }
     }
-    recent.push(now);
-    requestBuckets.set(ip, recent);
+    for (const [key] of limits) {
+      const recent = (requestBuckets.get(key) || []).filter((time) => now - time < 60000);
+      recent.push(now);
+      requestBuckets.set(key, recent);
+    }
     if (requestBuckets.size > 5000) {
       for (const [key, times] of requestBuckets) {
         if (!times.length || now - times[times.length - 1] > 60000) requestBuckets.delete(key);
@@ -313,6 +444,14 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       sendJson(res, 400, { error: { code: "question_too_long", message: "问题太长啦，请控制在 300 字以内。" } });
       return;
     }
+    if (activeAsks >= maxConcurrentAsks) {
+      sendJson(res, 503, {
+        error: { code: "busy", message: "当前提问人数较多，请稍等几秒再试。" },
+      }, { "Retry-After": "2" });
+      return;
+    }
+    activeAsks += 1;
+    try {
     const history = sanitizeHistory(body.history);
     const selectedCity = data.cities.find((c) => c.id === body.city) || defaultCity;
     const effectiveQuestion = contextualizeQuestion(question, history, data.cities);
@@ -437,6 +576,135 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       followups: local.followups,
       meta: { ...baseMeta, model: null },
     });
+    } finally {
+      activeAsks -= 1;
+    }
+  }
+
+  const staticCache = new Map();
+  let staticCacheBytes = 0;
+
+  function rememberStatic(key, entry) {
+    const weight = entry.raw.length + entry.br.length + entry.gzip.length;
+    if (weight > STATIC_CACHE_MAX_BYTES / 2) return entry;
+    while (staticCache.size && (staticCache.size >= STATIC_CACHE_MAX_ENTRIES || staticCacheBytes + weight > STATIC_CACHE_MAX_BYTES)) {
+      const oldestKey = staticCache.keys().next().value;
+      const oldest = staticCache.get(oldestKey);
+      staticCache.delete(oldestKey);
+      staticCacheBytes -= oldest.weight;
+    }
+    const saved = { ...entry, weight };
+    staticCache.set(key, saved);
+    staticCacheBytes += weight;
+    return saved;
+  }
+
+  async function compressedStatic(absolute, stat) {
+    const key = `${absolute}|${stat.size}|${Math.trunc(stat.mtimeMs)}`;
+    const hit = staticCache.get(key);
+    if (hit) {
+      // LRU：把刚访问的条目移到队尾。
+      staticCache.delete(key);
+      staticCache.set(key, hit);
+      return hit;
+    }
+    const raw = await fs.promises.readFile(absolute);
+    const options = {
+      params: {
+        [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
+        [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+      },
+    };
+    const [br, gzip] = await Promise.all([brotliCompressAsync(raw, options), gzipAsync(raw, { level: 6 })]);
+    return rememberStatic(key, { raw, br, gzip });
+  }
+
+  async function serveStatic(req, res, absolute) {
+    let stat;
+    try {
+      stat = await fs.promises.stat(absolute);
+    } catch {
+      stat = null;
+    }
+    if (!stat || !stat.isFile()) {
+      sendText(res, 404, "Not Found");
+      return;
+    }
+    const ext = path.extname(absolute).toLowerCase();
+    const etag = `W/"${stat.size.toString(36)}-${Math.trunc(stat.mtimeMs).toString(36)}"`;
+    const headers = {
+      ...securityHeaders(MIME_TYPES[ext] || "application/octet-stream"),
+      "Cache-Control": staticCacheControl(ext),
+      ETag: etag,
+    };
+    if (ext === ".mp4" || ext === ".webm") headers["Accept-Ranges"] = "bytes";
+    const compressible = STATIC_COMPRESSIBLE.has(ext) && stat.size >= STATIC_MIN_COMPRESS_BYTES;
+    if (compressible) headers.Vary = "Accept-Encoding";
+
+    const range = req.headers.range;
+    if (range && headers["Accept-Ranges"] === "bytes") {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+      if (match) {
+        let start;
+        let end;
+        if (match[1] === "" && match[2] !== "") {
+          start = Math.max(stat.size - Number(match[2]), 0);
+          end = stat.size - 1;
+        } else {
+          start = Number(match[1]);
+          end = match[2] === "" ? stat.size - 1 : Number(match[2]);
+        }
+        end = Math.min(end, stat.size - 1);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= stat.size) {
+          res.writeHead(416, { ...securityHeaders(""), "Content-Range": `bytes */${stat.size}` });
+          res.end();
+          return;
+        }
+        headers["Content-Range"] = `bytes ${start}-${end}/${stat.size}`;
+        headers["Content-Length"] = end - start + 1;
+        res.writeHead(206, headers);
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        fs.createReadStream(absolute, { start, end }).pipe(res);
+        return;
+      }
+    }
+
+    if (!range && etagMatches(req, etag)) {
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+
+    if (compressible && req.method !== "HEAD") {
+      const encoding = preferredEncoding(req, stat.size, STATIC_MIN_COMPRESS_BYTES);
+      if (encoding) {
+        let entry;
+        try {
+          entry = await compressedStatic(absolute, stat);
+          const body = entry[encoding];
+          res.writeHead(200, {
+            ...headers,
+            "Content-Encoding": encoding,
+            "Content-Length": body.length,
+          });
+          res.end(body);
+          return;
+        } catch {
+          // 压缩失败时退回原始文件流，不影响页面可用性。
+        }
+      }
+    }
+
+    headers["Content-Length"] = stat.size;
+    res.writeHead(200, headers);
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+    fs.createReadStream(absolute).pipe(res);
   }
 
   async function handler(req, res) {
@@ -461,24 +729,7 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
     }
 
     if (req.method === "GET" && url.pathname === "/api/catalog") {
-      sendJson(res, 200, {
-        mode: modelPublicInfo(config),
-        cityDefault: defaultCity.id,
-        cities: data.cities,
-        hazards: data.hazards,
-        sources: data.sources,
-        stats,
-        officialChannels: OFFICIAL_CHANNELS,
-        featuredQuestions: FEATURED_QUESTIONS,
-        emergencyNumbers: [
-          { number: "110", label: "报警/紧急求助" },
-          { number: "119", label: "火警/消防救援" },
-          { number: "120", label: "医疗急救" },
-          { number: "122", label: "交通事故报警" },
-        ],
-        disclaimer: "赣象卫士提供气象灾害科普和避险建议，不接入实时天气数据，不替代当地气象台、政府部门的正式预警和应急指令。",
-        aiLabel: "部分 AI 生成 · 知识库内容请以原始权威来源核对",
-      });
+      sendCatalog(req, res);
       return;
     }
 
@@ -527,55 +778,7 @@ export function createApp({ data = getData(), config = getLLMConfig(), rateLimit
       sendText(res, 403, "Forbidden");
       return;
     }
-    fs.stat(absolute, (error, stat) => {
-      if (error || !stat.isFile()) {
-        sendText(res, 404, "Not Found");
-        return;
-      }
-      const ext = path.extname(absolute).toLowerCase();
-      const headers = {
-        ...securityHeaders(MIME_TYPES[ext] || "application/octet-stream"),
-        "Content-Length": stat.size,
-        "Cache-Control": ext === ".html" ? "no-cache" : "public, max-age=300",
-      };
-      if (ext === ".mp4" || ext === ".webm") headers["Accept-Ranges"] = "bytes";
-      const range = req.headers.range;
-      if (range && headers["Accept-Ranges"] === "bytes") {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
-        if (match) {
-          let start;
-          let end;
-          if (match[1] === "" && match[2] !== "") {
-            start = Math.max(stat.size - Number(match[2]), 0);
-            end = stat.size - 1;
-          } else {
-            start = Number(match[1]);
-            end = match[2] === "" ? stat.size - 1 : Number(match[2]);
-          }
-          end = Math.min(end, stat.size - 1);
-          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= stat.size) {
-            res.writeHead(416, { ...securityHeaders(""), "Content-Range": `bytes */${stat.size}` });
-            res.end();
-            return;
-          }
-          headers["Content-Range"] = `bytes ${start}-${end}/${stat.size}`;
-          headers["Content-Length"] = end - start + 1;
-          res.writeHead(206, headers);
-          if (req.method === "HEAD") {
-            res.end();
-            return;
-          }
-          fs.createReadStream(absolute, { start, end }).pipe(res);
-          return;
-        }
-      }
-      res.writeHead(200, headers);
-      if (req.method === "HEAD") {
-        res.end();
-        return;
-      }
-      fs.createReadStream(absolute).pipe(res);
-    });
+    await serveStatic(req, res, absolute);
   }
 
   const server = http.createServer((req, res) => {
@@ -621,7 +824,8 @@ async function main() {
     console.log("  匿名调研：未配置（设置 DATABASE_URL 后启用）");
   }
   const { server, stats } = createApp({ config, rateLimit, researchService });
-  server.listen(port, host, () => {
+  // 允许一次排队更多新建连接；免费实例/反向代理下 500 人同时进入时不因本地 SYN 队列过小拒绝连接。
+  server.listen(port, host, 2048, () => {
     console.log("");
     console.log("  赣象卫士 · 气象灾害科普智能问答助手");
     console.log(`  本地访问：http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`);

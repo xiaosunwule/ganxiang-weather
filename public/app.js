@@ -2,6 +2,7 @@
 
 import { ACTION_CARD_ROLES, actionCardToText, buildActionCard } from './action-card.js';
 import { actionCardBlob, actionCardFilename } from './action-card-image.js';
+import { collectSpeechText, composeDictation, getBrowserClientId, speechResultState } from './voice-text.js';
 
 const ICONS = {
   rain: '<path d="M17.5 15.5H7a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 7.8a4 4 0 0 1-.5 7.7Z"/><path d="m9 18-1 2.5M13 18l-1 2.5M17 18l-1 2.5"/>',
@@ -85,6 +86,7 @@ const storage = {
 };
 
 const prefReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+const browserClientId = getBrowserClientId();
 
 const state = {
   catalog: null,
@@ -745,7 +747,11 @@ async function askQuestion(rawQuestion, { appendUser = true } = {}) {
   try {
     const response = await fetch('/api/ask', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(browserClientId ? { 'X-Client-Id': browserClientId } : {}),
+      },
       body: JSON.stringify({ question, city: state.cityId, history }),
       signal: controller.signal,
     });
@@ -1084,13 +1090,6 @@ function voiceErrorMessage(code) {
   return '语音没有识别成功，请再试一次，或直接打字。';
 }
 
-function appendVoiceText(base, transcript) {
-  const spoken = String(transcript || '').trim();
-  if (!spoken) return base;
-  if (!base) return spoken;
-  return /[，。！？；：,.!?;:]\s*$/.test(base) ? `${base}${spoken}` : `${base}，${spoken}`;
-}
-
 function toggleVoiceInput() {
   if (!VoiceRecognition) {
     setVoiceStatus('当前浏览器暂不支持语音输入，请直接用键盘输入。', 'error');
@@ -1108,7 +1107,7 @@ function toggleVoiceInput() {
   const recognition = new VoiceRecognition();
   state.voiceRecognition = recognition;
   state.voiceListening = true;
-  const base = els.questionInput.value.trim();
+  const base = els.questionInput.value.replace(/\s+$/, '');
   let hasSpoken = false;
   setVoiceStatus('正在打开麦克风…');
   applyVoiceButtonState(true);
@@ -1126,20 +1125,13 @@ function toggleVoiceInput() {
 
   recognition.onresult = (event) => {
     if (state.voiceRecognition !== recognition) return;
-    let finalText = '';
-    let interimText = '';
-    for (let i = 0; i < event.results.length; i += 1) {
-      const result = event.results[i];
-      const text = result?.[0]?.transcript || '';
-      if (result?.isFinal) finalText += text;
-      else interimText += text;
-    }
-    const spoken = (finalText || interimText).trim();
+    const spoken = collectSpeechText(event.results);
     if (!spoken) return;
     hasSpoken = true;
-    els.questionInput.value = appendVoiceText(base, spoken);
+    els.questionInput.value = composeDictation(base, spoken);
     els.questionInput.dispatchEvent(new Event('input', { bubbles: true }));
-    if (interimText && !finalText) {
+    const { hasInterim } = speechResultState(event.results);
+    if (hasInterim) {
       setVoiceStatus('正在听… 识别到的内容已填入，请确认后发送。', 'listening');
     }
   };
@@ -1160,8 +1152,8 @@ function toggleVoiceInput() {
     state.voiceListening = false;
     state.voiceRecognition = null;
     applyVoiceButtonState(false);
-    if (hasSpoken && els.questionInput.value.trim() !== base) {
-      setVoiceStatus('已识别并填入输入框，请确认后发送。', 'success');
+    if (hasSpoken && els.questionInput.value.trim() !== base.trim()) {
+      setVoiceStatus('已识别并填入输入框，请核对是否有同音字，确认后发送。', 'success');
       announce('语音输入已填入输入框，请确认后发送');
     } else {
       setVoiceStatus('没有听清，再点“语音”说一次，或直接打字。', 'error');

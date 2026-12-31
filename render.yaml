@@ -17,6 +17,16 @@ services:
         value: 1
       - key: RATE_LIMIT_PER_MINUTE
         value: 80
+      - key: RATE_LIMIT_PER_IP_PER_MINUTE
+        value: "3000"
+      - key: MAX_CONCURRENT_ASKS
+        value: "100"
+      - key: RESEARCH_DB_POOL_MAX
+        value: "5"
+      - key: RESEARCH_DB_CONNECTION_TIMEOUT_MS
+        value: "8000"
+      - key: RESEARCH_DB_QUERY_TIMEOUT_MS
+        value: "15000"
       - key: DATABASE_URL
         sync: false
       - key: RESEARCH_ADMIN_TOKEN

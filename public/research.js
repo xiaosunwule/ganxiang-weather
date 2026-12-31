@@ -1,5 +1,18 @@
 const app = document.getElementById("researchApp");
 const SESSION_KEY = "gxw_research_session_v1";
+function getClientId() {
+  try {
+    const saved = window.localStorage.getItem("gx-client-id");
+    if (saved && /^gx-[A-Za-z0-9-]{12,64}$/.test(saved)) return saved;
+    const random = window.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+    const id = `gx-${random}`.slice(0, 60);
+    window.localStorage.setItem("gx-client-id", id);
+    return id;
+  } catch {
+    return "";
+  }
+}
+const browserClientId = getClientId();
 const PROGRESS = [
   ["pre", "前测"],
   ["task", "学习 / 使用"],
@@ -36,7 +49,11 @@ async function request(path, { method = "GET", body } = {}) {
   try {
     response = await fetch(path, {
       method,
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: {
+        Accept: "application/json",
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(browserClientId ? { "X-Client-Id": browserClientId } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {

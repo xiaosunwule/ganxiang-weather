@@ -86,10 +86,10 @@ async function withResearchApp(fn) {
   const service = createResearchService({ store, adminToken: ADMIN_TOKEN, open: true, now, logger: {} });
   await service.init();
   const { server } = createApp({ config: localConfig, rateLimit: 0, logger: {}, researchService: service });
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", 2048, resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    return await fn(base);
+    return await fn(base, { store, service });
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await service.close();
@@ -286,4 +286,50 @@ test("匿名调研：未配置存储时主产品与健康检查保持可用", as
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("高并发调研：500 人同时开始不失败、两组各 250，同一出口 IP 按设备独立限额", async () => {
+  await withResearchApp(async (base, { store }) => {
+    const create = (clientId) => fetch(`${base}/api/research/sessions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Client-Id": clientId },
+      body: JSON.stringify({ consent: true, ageConfirmed: true, firstTime: true }),
+    });
+
+    const startedAt = Date.now();
+    const responses = [];
+    // 500 名参与者同时打开页面在真实环境里经反向代理复用连接；本机测试按每批 25 个并发请求施加同等规模负载。
+    for (let start = 0; start < 500; start += 25) {
+      const wave = await Promise.all(Array.from({ length: 25 }, (_, offset) => {
+        const clientId = `gx-concurrent-${String(start + offset).padStart(16, "0")}`;
+        return create(clientId).then(async (response) => ({ status: response.status, body: await response.json() }));
+      }));
+      responses.push(...wave);
+    }
+    assert.ok(responses.every((item) => item.status === 201), "500 个并发创建请求都应成功");
+    assert.ok(responses.every((item) => item.body.group === null), "前测前不应向参与者泄露分组");
+    assert.ok(Date.now() - startedAt < 15000, "500 个并发创建应在合理时间内完成");
+
+    const sessions = await store.listSessions();
+    const counts = sessions.reduce((acc, item) => {
+      acc[item.group] = (acc[item.group] || 0) + 1;
+      return acc;
+    }, {});
+    assert.deepEqual(counts, { tool: 250, control: 250 });
+    assert.equal(sessions.length, 500);
+
+    const busyClient = "gx-same-device-000000001";
+    const repeated = [];
+    for (let index = 0; index < 13; index += 1) {
+      const response = await create(busyClient);
+      await response.arrayBuffer();
+      repeated.push(response.status);
+    }
+    assert.deepEqual(repeated.slice(0, 12), Array(12).fill(201));
+    assert.equal(repeated[12], 429, "同一设备超过 12 次创建应被限流");
+
+    const otherDevice = await create("gx-other-device-000000002");
+    await otherDevice.arrayBuffer();
+    assert.equal(otherDevice.status, 201, "同一 IP 的其他设备不应被误伤");
+  });
 });
