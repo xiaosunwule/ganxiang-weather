@@ -24,6 +24,9 @@ import { getLLMConfig, askLLM, LLMError } from "./lib/llm.js";
 import { createResearchRouter } from "./lib/research/router.js";
 import { createResearchService } from "./lib/research/service.js";
 import { createPostgresResearchStore } from "./lib/research/store.js";
+import { createKnowledgeRouter } from "./lib/knowledge/router.js";
+import { createKnowledgeService, baseKnowledgeVersion, computeBaseFingerprint } from "./lib/knowledge/service.js";
+import { createPostgresKnowledgeStore } from "./lib/knowledge/store.js";
 import { createSpeechService, normalizeSpeechText, SpeechBusyError, SPEECH_MAX_CHARS } from "./lib/speech.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -56,7 +59,7 @@ function loadJson(name) {
   return JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), "utf8"));
 }
 
-function getData() {
+export function getData() {
   const hazards = loadJson("hazards.json");
   const cities = loadJson("cities.json");
   const faqs = loadJson("faqs.json");
@@ -323,45 +326,91 @@ export function createApp({
   rateLimit = 50,
   logger = console,
   researchService = null,
+  knowledgeService = null,
   maxConcurrentAsks: askConcurrencyLimit = Number(process.env.MAX_CONCURRENT_ASKS) || 100,
   speechService = createSpeechService(),
   speechRateLimit = Number(process.env.SPEECH_RATE_LIMIT_PER_MINUTE) || 20,
 } = {}) {
-  const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs });
-  const index = new BM25Index(docs);
   const defaultCity = data.cities[0];
   const requestBuckets = new Map();
   const speechBuckets = new Map();
-  const stats = knowledgeStats(data);
   const researchRouter = createResearchRouter({ service: researchService, readJsonBody, sendJson, sendText, logger });
   const maxConcurrentAsks = Math.max(1, Number(askConcurrencyLimit) || 100);
   let activeAsks = 0;
+  let runtimeData;
+  let docs;
+  let index;
+  let stats;
+  let catalogPayload;
+  let catalogRaw;
+  let catalogEtag;
+  let catalogEncoded = {};
 
-  // 目录内容只随部署变化：启动时序列化并预压缩一次，500 人同时打开时直接复用。
-  const catalogPayload = {
-    mode: modelPublicInfo(config),
-    cityDefault: defaultCity.id,
-    cities: data.cities,
-    hazards: data.hazards,
-    sources: data.sources,
-    stats,
-    officialChannels: OFFICIAL_CHANNELS,
-    featuredQuestions: FEATURED_QUESTIONS,
-    emergencyNumbers: [
-      { number: "110", label: "报警/紧急求助" },
-      { number: "119", label: "火警/消防救援" },
-      { number: "120", label: "医疗急救" },
-      { number: "122", label: "交通事故报警" },
-    ],
-    disclaimer: "赣象卫士提供气象灾害科普和避险建议，不接入实时天气数据，不替代当地气象台、政府部门的正式预警和应急指令。",
-    aiLabel: "部分 AI 生成 · 知识库内容请以原始权威来源核对",
-  };
-  const catalogRaw = Buffer.from(JSON.stringify(catalogPayload), "utf8");
-  const catalogEtag = strongEtag(catalogRaw);
-  const catalogEncoded = {};
-  for (const encoding of ACCEPTED_ENCODINGS) {
-    try { catalogEncoded[encoding] = encodeCompressed(catalogRaw, encoding); } catch { /* fall back to raw */ }
+  function withKnowledgeMeta(sourceData) {
+    if (sourceData.knowledge) return sourceData;
+    const fingerprint = computeBaseFingerprint(sourceData);
+    return {
+      ...sourceData,
+      knowledge: {
+        version: baseKnowledgeVersion(sourceData, fingerprint),
+        baseVersion: baseKnowledgeVersion(sourceData, fingerprint),
+        baseFingerprint: fingerprint,
+        publishedAt: null,
+        lastCheckedAt: null,
+        sourceCount: sourceData.sources.length,
+        approvedSourceCount: 0,
+        pendingCount: 0,
+        counts: { total: sourceData.sources.length, normal: 0, pending: 0, error: 0, ignored: 0, unverified: sourceData.sources.length },
+        scheduleMinutes: 0,
+      },
+    };
   }
+
+  // 目录、索引和统计作为一个整体热替换：审核发布新来源说明时，仅在内存中
+  // 重建一次 BM25 与小体积 JSON，不重启进程、不中断正在进行的问答。
+  function rebuildKnowledge(nextData) {
+    runtimeData = withKnowledgeMeta(nextData);
+    docs = buildDocuments({ hazards: runtimeData.hazards, faqs: runtimeData.faqs, sources: runtimeData.sources });
+    index = new BM25Index(docs);
+    stats = knowledgeStats(runtimeData);
+    catalogPayload = {
+      mode: modelPublicInfo(config),
+      cityDefault: runtimeData.cities[0].id,
+      cities: runtimeData.cities,
+      hazards: runtimeData.hazards,
+      sources: runtimeData.sources,
+      stats,
+      knowledge: runtimeData.knowledge,
+      officialChannels: OFFICIAL_CHANNELS,
+      featuredQuestions: FEATURED_QUESTIONS,
+      emergencyNumbers: [
+        { number: "110", label: "报警/紧急求助" },
+        { number: "119", label: "火警/消防救援" },
+        { number: "120", label: "医疗急救" },
+        { number: "122", label: "交通事故报警" },
+      ],
+      disclaimer: "赣象卫士提供气象灾害科普和避险建议，不接入实时天气数据，不替代当地气象台、政府部门的正式预警和应急指令。",
+      aiLabel: "部分 AI 生成 · 知识库内容请以原始权威来源核对",
+    };
+    catalogRaw = Buffer.from(JSON.stringify(catalogPayload), "utf8");
+    catalogEtag = strongEtag(catalogRaw);
+    catalogEncoded = {};
+    for (const encoding of ACCEPTED_ENCODINGS) {
+      try { catalogEncoded[encoding] = encodeCompressed(catalogRaw, encoding); } catch { /* fall back to raw */ }
+    }
+  }
+
+  rebuildKnowledge(knowledgeService?.getRuntimeData?.() || data);
+  if (knowledgeService?.setOnRuntimeChange) {
+    knowledgeService.setOnRuntimeChange((nextData) => rebuildKnowledge(nextData));
+  }
+  const knowledgeRouter = createKnowledgeRouter({
+    service: knowledgeService,
+    researchService,
+    readJsonBody,
+    sendJson,
+    logger,
+  });
 
   function sendCatalog(req, res) {
     const shared = {
@@ -497,6 +546,14 @@ export function createApp({
     }
   }
 
+  function withReviewedSourceNotice(answer, citations) {
+    const notes = [...new Set((citations || []).map((citation) => citation.reviewNote).filter(Boolean))];
+    if (!notes.length) return answer;
+    const version = runtimeData.knowledge?.version ? `（${runtimeData.knowledge.version}）` : "";
+    const text = `来源核对更新${version}：${notes.join("；")}`;
+    return { ...answer, notice: `${answer.notice ? `${answer.notice} ` : ""}${text}`.trim() };
+  }
+
   async function handleAsk(req, res) {
     if (!allowByRateLimit(req)) {
       sendJson(res, 429, {
@@ -533,9 +590,9 @@ export function createApp({
     activeAsks += 1;
     try {
     const history = sanitizeHistory(body.history);
-    const selectedCity = data.cities.find((c) => c.id === body.city) || defaultCity;
-    const effectiveQuestion = contextualizeQuestion(question, history, data.cities);
-    const analysis = analyzeQuery(effectiveQuestion, { hazards: data.hazards, cities: data.cities });
+    const selectedCity = runtimeData.cities.find((c) => c.id === body.city) || defaultCity;
+    const effectiveQuestion = contextualizeQuestion(question, history, runtimeData.cities);
+    const analysis = analyzeQuery(effectiveQuestion, { hazards: runtimeData.hazards, cities: runtimeData.cities });
     const contextCity = analysis.city || selectedCity;
     const intent = makeIntent(analysis, selectedCity);
 
@@ -551,7 +608,7 @@ export function createApp({
       intent,
       docs: retrieved,
       ctx: {
-        ...data,
+        ...runtimeData,
         defaultCity: contextCity,
       },
     });
@@ -559,6 +616,7 @@ export function createApp({
     if (intent.type === "faq" && !analysis.level && !/预警|警报|信号/.test(compact(question))) {
       local.answer.signal = null;
     }
+    local.answer = withReviewedSourceNotice(local.answer, local.citations);
 
     const baseMeta = {
       intent: intent.type,
@@ -601,13 +659,14 @@ export function createApp({
         });
         const allowedSources = new Set(retrieved.flatMap((doc) => doc.sourceRefs));
         for (const citation of local.citations) allowedSources.add(citation.id);
-        const normalized = normalizeLLMAnswer(result.raw, {
+        let normalized = normalizeLLMAnswer(result.raw, {
           allowedSources,
           fallbackAnswer: local.answer,
           signal: local.answer.signal,
         });
         const chosenIds = normalized.citations.length ? normalized.citations : local.citations.map((c) => c.id);
-        const citations = resolveCitations(chosenIds, data.sources, docs);
+        const citations = resolveCitations(chosenIds, runtimeData.sources, docs);
+        normalized = withReviewedSourceNotice(normalized, citations.length ? citations : local.citations);
         delete normalized.citations;
         sendJson(res, 200, {
           mode: "llm",
@@ -804,6 +863,11 @@ export function createApp({
         time: new Date().toISOString(),
         mode: modelPublicInfo(config),
         knowledge: stats,
+        sources: {
+          version: runtimeData.knowledge?.version || null,
+          lastCheckedAt: runtimeData.knowledge?.lastCheckedAt || null,
+          pendingCount: runtimeData.knowledge?.pendingCount || 0,
+        },
       });
       return;
     }
@@ -813,6 +877,7 @@ export function createApp({
       return;
     }
 
+    if (await knowledgeRouter(req, res)) return;
     if (await researchRouter(req, res, url)) return;
 
     if (url.pathname === "/api/ask") {
@@ -884,7 +949,16 @@ export function createApp({
   });
   server.requestTimeout = 45000;
   server.headersTimeout = 15000;
-  return { server, data, docs, index, config, stats, speechService };
+  return {
+    server,
+    get data() { return runtimeData; },
+    get docs() { return docs; },
+    get index() { return index; },
+    get stats() { return stats; },
+    config,
+    speechService,
+    knowledgeService,
+  };
 }
 
 async function main() {
@@ -893,15 +967,24 @@ async function main() {
   const host = process.env.HOST || "127.0.0.1";
   const port = Number(process.env.PORT) || 8787;
   const rateLimit = Number(process.env.RATE_LIMIT_PER_MINUTE) || 50;
+  const knowledgeData = getData();
+  const rawInterval = process.env.KNOWLEDGE_CHECK_INTERVAL_MINUTES;
+  const knowledgeIntervalMinutes = rawInterval !== undefined && rawInterval !== ""
+    && Number.isFinite(Number(rawInterval)) && Number(rawInterval) >= 0
+    ? Math.floor(Number(rawInterval))
+    : 360;
   let researchService = null;
+  let knowledgeService = null;
   if (process.env.DATABASE_URL) {
+    const ssl = process.env.RESEARCH_DATABASE_SSL === "disable"
+      ? false
+      : process.env.RESEARCH_DATABASE_SSL === "require"
+        ? { rejectUnauthorized: false }
+        : undefined;
+    let researchStore = null;
     try {
-      const ssl = process.env.RESEARCH_DATABASE_SSL === "disable"
-        ? false
-        : process.env.RESEARCH_DATABASE_SSL === "require"
-          ? { rejectUnauthorized: false }
-          : undefined;
       const store = createPostgresResearchStore({ connectionString: process.env.DATABASE_URL, ssl });
+      researchStore = store;
       researchService = createResearchService({
         store,
         adminToken: process.env.RESEARCH_ADMIN_TOKEN || "",
@@ -913,11 +996,31 @@ async function main() {
     } catch (error) {
       console.warn(`  匿名调研未启用：${error.message}`);
       researchService = null;
+      try { await researchStore?.close?.(); } catch { /* ignore cleanup failure */ }
+    }
+    if (researchService) {
+      try {
+        const knowledgeStore = createPostgresKnowledgeStore({ pool: researchStore.pool });
+        knowledgeService = createKnowledgeService({
+          data: knowledgeData,
+          store: knowledgeStore,
+          logger: console,
+          intervalMs: knowledgeIntervalMinutes * 60 * 1000,
+        });
+        await knowledgeService.init();
+        console.log("  来源核对：存储已就绪");
+      } catch (error) {
+        console.warn(`  来源核对未启用：${error.message}`);
+        knowledgeService = null;
+      }
     }
   } else {
     console.log("  匿名调研：未配置（设置 DATABASE_URL 后启用）");
+    console.log("  来源核对：未配置（设置 DATABASE_URL 后启用）");
   }
-  const { server, stats } = createApp({ config, rateLimit, researchService });
+  const { server, stats } = createApp({ config, rateLimit, researchService, knowledgeService, data: knowledgeData });
+  let knowledgeTimer = null;
+  let startupKnowledgeTimer = null;
   // 允许一次排队更多新建连接；免费实例/反向代理下 500 人同时进入时不因本地 SYN 队列过小拒绝连接。
   server.listen(port, host, 2048, () => {
     console.log("");
@@ -925,17 +1028,46 @@ async function main() {
     console.log(`  本地访问：http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`);
     console.log(`  回答模式：${config.enabled ? `大模型 + 知识库（${config.model}）` : "本地知识库问答（未配置 LLM_API_KEY）"}`);
     console.log(`  知识库：${stats.hazards} 类灾害 / ${stats.levels} 个分级信号 / ${stats.faqs} 条专题 / ${stats.sources} 个权威来源`);
+    if (knowledgeService) {
+      console.log(knowledgeIntervalMinutes > 0
+        ? `  来源核对：运行期间每 ${knowledgeIntervalMinutes} 分钟检查一次（实例休眠时暂停，可用外部定时调用检查接口）`
+        : "  来源核对：进程内定时检查已关闭，可由外部定时调用检查接口");
+    }
     console.log("  按 Ctrl+C 停止服务");
     console.log("");
   });
+  if (knowledgeService && knowledgeIntervalMinutes > 0) {
+    knowledgeTimer = setInterval(() => {
+      const result = knowledgeService.startCheck({ trigger: "scheduled", by: "scheduler" });
+      if (result.started) console.log("[knowledge] scheduled source check started");
+    }, knowledgeIntervalMinutes * 60 * 1000);
+    knowledgeTimer.unref?.();
+    // 休眠唤醒或重新部署后，若已超过检查间隔就补查一次；结果写入数据库，不阻塞启动。
+    startupKnowledgeTimer = setTimeout(async () => {
+      try {
+        const overview = await knowledgeService.overview();
+        const last = overview.lastRun?.finishedAt;
+        const due = !last || Date.now() - Date.parse(last) >= knowledgeIntervalMinutes * 60 * 1000;
+        if (due) {
+          const result = knowledgeService.startCheck({ trigger: "startup", by: "scheduler" });
+          if (result.started) console.log("[knowledge] due source check started");
+        }
+      } catch (error) {
+        console.warn(`[knowledge] startup check skipped: ${error?.message || error}`);
+      }
+    }, 4000);
+    startupKnowledgeTimer.unref?.();
+  }
   server.on("error", (error) => {
     if (error.code === "EADDRINUSE") console.error(`端口 ${port} 已被占用，请设置其他 PORT，或关闭占用该端口的程序。`);
     else console.error("服务启动失败：", error.message);
     process.exitCode = 1;
   });
   const shutdown = () => server.close(async () => {
+    clearInterval(knowledgeTimer);
+    clearTimeout(startupKnowledgeTimer);
     try {
-      await researchService?.close?.();
+      await Promise.allSettled([researchService?.close?.(), knowledgeService?.close?.()]);
     } finally {
       process.exit(0);
     }

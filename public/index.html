@@ -365,6 +365,14 @@
           <div><h3>参考资料</h3><span id="sourceCount"></span></div>
           <button class="text-btn" id="toggleSourcesBtn" type="button" aria-expanded="false">展开全部来源 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         </div>
+        <div class="source-knowledge-bar" id="knowledgeStatusBar" aria-live="polite">
+          <div class="source-knowledge-copy">
+            <span class="source-knowledge-badge"><i></i>来源核对状态</span>
+            <strong>知识版本 <span id="knowledgeVersion">—</span></strong>
+            <span id="knowledgeUpdated">正在读取核对状态…</span>
+          </div>
+          <button class="text-btn" id="refreshSourcesBtn" type="button">刷新来源状态</button>
+        </div>
         <div class="sources-grid" id="sourcesGrid"></div>
 
         <div class="boundary-grid">

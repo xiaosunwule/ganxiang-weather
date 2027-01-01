@@ -117,8 +117,8 @@ function cacheElements() {
     'modePill', 'largeTextBtn', 'statHazards', 'statLevels', 'statCities', 'statSources', 'modeText',
     'cityQuickSelect', 'chatModeHint', 'newChatBtn', 'chatMessages', 'quickPrompts', 'askForm',
     'questionInput', 'sendBtn', 'charCount', 'citySpotlight', 'officialLinks', 'emergencyNumbers',
-    'hazardTabs', 'signalOverview', 'signalDetail', 'cityGrid', 'sourceCount', 'toggleSourcesBtn',
-    'sourcesGrid', 'modeDisclosure', 'toast', 'liveRegion',
+  'hazardTabs', 'signalOverview', 'signalDetail', 'cityGrid', 'sourceCount', 'toggleSourcesBtn',
+  'sourcesGrid', 'knowledgeVersion', 'knowledgeUpdated', 'refreshSourcesBtn', 'modeDisclosure', 'toast', 'liveRegion',
     'actionCardDialog', 'actionCardPreview', 'actionCardRoles', 'actionCardCloseBtn',
     'actionCardCopyBtn', 'actionCardDownloadBtn', 'actionCardPrintBtn',
     'voiceBtn', 'voiceStatus', 'explainerVideo', 'videoLaunch', 'explainerFrame',
@@ -317,26 +317,110 @@ function renderEmergencyNumbers() {
   ].join('')).join('');
 }
 
-function renderSources() {
-  if (!state.catalog) return;
-  const sources = state.catalog.sources;
-  els.sourceCount.textContent = `${sources.length} 个公开来源 · 可点击核对原文`;
-  els.sourcesGrid.innerHTML = sources.map((source, index) => {
-    const hidden = !state.showAllSources && index >= 6;
-    return [
-      `<article class="source-card${hidden ? ' is-hidden' : ''}">`,
-      `<span class="source-type">${escapeHtml(source.type)}</span>`,
-      `<h4><a href="${escapeHtml(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.title)}</a></h4>`,
-      `<span class="source-meta">${escapeHtml(source.publisher)} · ${escapeHtml(source.date)}</span>`,
-      `<p class="source-usage">${escapeHtml(source.usage)}</p>`,
-      '</article>',
-    ].join('');
-  }).join('');
-  els.toggleSourcesBtn.setAttribute('aria-expanded', String(state.showAllSources));
-  els.toggleSourcesBtn.innerHTML = state.showAllSources
-    ? `收起部分来源 ${icon('arrow')}`
-    : `展开全部 ${sources.length} 个来源 ${icon('arrow')}`;
-}
+  function renderSources() {
+    if (!state.catalog) return;
+    const sources = state.catalog.sources;
+    els.sourceCount.textContent = `${sources.length} 个公开来源 · 核对状态与原文都可查看`;
+    els.sourcesGrid.innerHTML = sources.map((source, index) => {
+      const hidden = !state.showAllSources && index >= 6;
+      const check = sourceCheckInfo(source);
+      const note = String(source.reviewNote || '').trim();
+      return [
+        `<article class="source-card${hidden ? ' is-hidden' : ''}">`,
+        `<span class="source-type">${escapeHtml(source.type)}</span>`,
+        `<h4><a href="${escapeHtml(safeUrl(source.url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(source.title)}</a></h4>`,
+        `<span class="source-meta">${escapeHtml(source.publisher)} · ${escapeHtml(source.date)}</span>`,
+        `<span class="source-check is-${check.tone}"${check.detail ? ` title="${escapeHtml(check.detail)}"` : ''}>${escapeHtml(check.label)}</span>`,
+        `<p class="source-usage">${escapeHtml(source.usage)}</p>`,
+        note ? `<p class="source-review-note"><strong>核对更新：</strong>${escapeHtml(note)}</p>` : '',
+        '</article>',
+      ].join('');
+    }).join('');
+    els.toggleSourcesBtn.setAttribute('aria-expanded', String(state.showAllSources));
+    els.toggleSourcesBtn.innerHTML = state.showAllSources
+      ? `收起部分来源 ${icon('arrow')}`
+      : `展开全部 ${sources.length} 个来源 ${icon('arrow')}`;
+    renderKnowledgeStatus();
+  }
+
+  function formatSourceTime(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function sourceCheckInfo(source) {
+    const checkedAt = formatSourceTime(source.checkedAt);
+    if (source.checkStatus === 'pending') {
+      return { tone: 'pending', label: '官网内容有变化 · 等待人工核对', detail: '核对更新后才会影响线上回答。' };
+    }
+    if (source.checkStatus === 'error') {
+      return {
+        tone: 'error',
+        label: checkedAt ? `暂时无法访问官网 · ${checkedAt} 尝试` : '暂时无法访问官网',
+        detail: source.lastCheckError || '请点击标题查看官网原文。',
+      };
+    }
+    if (source.checkStatus === 'ignored') {
+      return {
+        tone: 'ignored',
+        label: `本次变化已核对忽略${checkedAt ? ` · ${checkedAt}` : ''}`,
+        detail: '线上知识内容保持原样，下次自动检查会以新官网内容作为比较基线。',
+      };
+    }
+    if (source.checkStatus === 'unchanged') {
+      if (source.verifiedAt) {
+        const verifiedAt = formatSourceTime(source.verifiedAt);
+        return {
+          tone: 'verified',
+          label: `已人工核对并发布${verifiedAt ? ` · ${verifiedAt}` : ''}${checkedAt ? ` · 最近检查 ${checkedAt}` : ''}`,
+          detail: source.reviewNote || '审核通过的内容已经热更新到线上知识库。',
+        };
+      }
+      return {
+        tone: 'checked',
+        label: `已自动核对 · ${checkedAt || '时间未知'}`,
+        detail: '官网未发现变化；自动检查不会直接改写线上回答。',
+      };
+    }
+    return { tone: 'unverified', label: '尚未自动核对', detail: '等待下一次定期检查。' };
+  }
+
+  function renderKnowledgeStatus() {
+    const knowledge = state.catalog?.knowledge;
+    if (!els.knowledgeVersion || !els.knowledgeUpdated || !knowledge) return;
+    els.knowledgeVersion.textContent = knowledge.version || '基础版';
+    const counts = knowledge.counts || {};
+    const pieces = [];
+    const lastChecked = formatSourceTime(knowledge.lastCheckedAt);
+    pieces.push(lastChecked ? `最近自动核对 ${lastChecked}` : '尚未开始自动核对');
+    if (knowledge.pendingCount) pieces.push(`${knowledge.pendingCount} 条官网变化待人工核对`);
+    else pieces.push('审核通过后自动更新，不会直接改写回答');
+    if (counts.error) pieces.push(`${counts.error} 个链接暂时无法访问`);
+    els.knowledgeUpdated.textContent = pieces.join(' · ');
+  }
+
+  async function refreshKnowledgeStatus() {
+    if (!els.refreshSourcesBtn) return;
+    els.refreshSourcesBtn.disabled = true;
+    els.refreshSourcesBtn.textContent = '正在刷新…';
+    try {
+      const response = await fetch('/api/catalog', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+      if (!response.ok) throw new Error(`状态刷新失败（${response.status}）`);
+      const latest = await response.json();
+      state.catalog.sources = latest.sources;
+      if (latest.knowledge) state.catalog.knowledge = latest.knowledge;
+      renderSources();
+      showToast('来源核对状态已刷新');
+    } catch (error) {
+      showToast(error?.message || '状态暂时刷新不了，请稍后再试');
+    } finally {
+      els.refreshSourcesBtn.disabled = false;
+      els.refreshSourcesBtn.textContent = '刷新来源状态';
+    }
+  }
 
 /* --------------------------------------------------------------------------
    预警信号翻牌
@@ -1592,6 +1676,7 @@ function bindStaticEvents() {
     renderSources();
     els.toggleSourcesBtn.focus({ preventScroll: true });
   });
+  els.refreshSourcesBtn?.addEventListener('click', refreshKnowledgeStatus);
 
   document.addEventListener('click', (event) => {
     const button = event.target.closest('[data-demo-question],[data-ask-question]');

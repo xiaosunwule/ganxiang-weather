@@ -45,3 +45,11 @@ services:
         value: 1
       - key: RESEARCH_COOKIE_SECURE
         value: 1
+      - key: KNOWLEDGE_CHECK_INTERVAL_MINUTES
+        value: "360"
+      - key: KNOWLEDGE_FETCH_TIMEOUT_MS
+        value: "15000"
+      - key: KNOWLEDGE_FETCH_MAX_BYTES
+        value: "6291456"
+      - key: KNOWLEDGE_CRON_TOKEN
+        sync: false

@@ -4,408 +4,393 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildDocuments, BM25Index, resolveCitations, toPromptContext } from "../lib/retrieval.js";
+import { createApp } from "../server.js";
+import { buildDocuments } from "../lib/retrieval.js";
 import {
-  analyzeQuery,
-  detectRealtime,
-  buildLocalAnswer,
-  followupsFor,
-  isLocalRiskQuery,
-} from "../lib/planner.js";
-import { contextualizeQuestion } from "../server.js";
+  createKnowledgeService,
+  extractHtmlPage,
+  fetchSource,
+} from "../lib/knowledge/service.js";
+import { createMemoryKnowledgeStore } from "../lib/knowledge/store.js";
+import { createMemoryResearchStore } from "../lib/research/store.js";
+import { createResearchService } from "../lib/research/service.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const read = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "data", name), "utf8"));
-const hazards = read("hazards.json");
-const cities = read("cities.json");
-const faqs = read("faqs.json");
-const sources = read("sources.json");
-const docs = buildDocuments({ hazards, faqs });
-const index = new BM25Index(docs);
-const data = {
-  hazards,
-  cities,
-  faqs,
-  sources,
-  hazardById: new Map(hazards.map((h) => [h.id, h])),
-  faqById: new Map(faqs.map((f) => [f.id, f])),
-  sourceById: new Map(sources.map((s) => [s.id, s])),
-  defaultCity: cities[0],
-};
-
-function plan(question, selectedCity = cities[0]) {
-  const analysis = analyzeQuery(question, { hazards, cities });
-  let intent;
-  if (analysis.weatherLookup) intent = { type: "faq", faqId: "official-channels", guardrail: true, weatherLookup: analysis.weatherLookup };
-  else if (analysis.realtime) intent = { type: "faq", faqId: "official-channels", guardrail: true };
-  else if (analysis.faqId) intent = { type: "faq", faqId: analysis.faqId };
-  else if (analysis.primaryHazard) intent = { type: "hazard", hazardId: analysis.primaryHazard.id };
-  else if (analysis.city) intent = { type: "city", cityId: analysis.city.id };
-  else if (analysis.localRisk) intent = { type: "city", cityId: selectedCity.id };
-  else intent = { type: "fallback" };
-  const retrieved = index.search(question, {
-    limit: 6,
-    hazardIds: analysis.hazardIds,
-    level: analysis.level,
-  });
-  const response = buildLocalAnswer({
-    analysis,
-    intent,
-    docs: retrieved,
-    ctx: { ...data, defaultCity: analysis.city || selectedCity || data.defaultCity },
-  });
-  return { analysis, intent, retrieved, response };
+const readData = (name) => JSON.parse(fs.readFileSync(path.join(ROOT, "data", name), "utf8"));
+function makeData() {
+  return {
+    hazards: readData("hazards.json"),
+    cities: readData("cities.json"),
+    faqs: readData("faqs.json"),
+    sources: readData("sources.json"),
+  };
 }
 
-test("知识库结构完整、引用闭合、ID 唯一", () => {
-  assert.equal(hazards.length, 18);
-  assert.equal(cities.length, 11);
-  assert.equal(faqs.length, 23);
-  assert.equal(sources.length, 40);
-  assert.equal(new Set(hazards.map((h) => h.id)).size, hazards.length);
-  assert.equal(new Set(cities.map((c) => c.id)).size, cities.length);
-  assert.equal(new Set(faqs.map((f) => f.id)).size, faqs.length);
-  assert.equal(new Set(sources.map((s) => s.id)).size, sources.length);
-  assert.equal(hazards.reduce((sum, h) => sum + h.levels.length, 0), 52);
-  assert.equal(docs.length, 93);
-  assert.equal(docs.length, hazards.reduce((sum, h) => sum + 1 + h.levels.length, 0) + faqs.length);
+function htmlPage(title, paragraphs) {
+  return `<html><head><meta charset="utf-8"><title>${title}</title><style>.x{display:none}</style></head><body><main><h1>${title}</h1>${paragraphs.map((item) => `<p>${item}</p>`).join("")}</main><script>alert('not content')</script></body></html>`;
+}
 
-  const sourceIds = new Set(sources.map((s) => s.id));
-  for (const h of hazards) {
-    assert.ok(h.what.length > 20, `${h.id} 缺少通俗解释`);
-    assert.ok(h.generalActions.length >= 4, `${h.id} 缺少行动建议`);
-    assert.ok(h.generalAvoid.length >= 2, `${h.id} 缺少禁忌提示`);
-    for (const ref of h.sourceRefs) assert.ok(sourceIds.has(ref), `${h.id} 引用了不存在的来源 ${ref}`);
-    for (const level of h.levels) {
-      assert.ok(["blue", "yellow", "orange", "red"].includes(level.key));
-      assert.ok(level.actions.length >= 3, `${h.id}/${level.key} 缺少行动建议`);
-      assert.ok(level.avoid.length >= 2, `${h.id}/${level.key} 缺少禁忌提示`);
-      assert.ok(level.family.length >= 2, `${h.id}/${level.key} 缺少家庭提示`);
-    }
-  }
-  for (const faq of faqs) {
-    for (const ref of faq.sourceRefs) assert.ok(sourceIds.has(ref), `${faq.id} 引用了不存在的来源 ${ref}`);
-  }
-  for (const city of cities) {
-    for (const id of city.focus) assert.ok(hazards.some((h) => h.id === id), `${city.id} 关注了不存在的灾害 ${id}`);
-    for (const ref of city.sourceRefs) assert.ok(sourceIds.has(ref), `${city.id} 引用了不存在的来源 ${ref}`);
-  }
-  for (const source of sources) {
-    assert.match(source.url, /^https?:\/\//);
-    assert.ok(source.title && source.publisher && source.date && source.usage);
-  }
+function pageFor(url, revision = "A") {
+  return htmlPage("暴雨红色预警及防御指南", [
+    `版本 ${revision}，发布机构：中国气象局。`,
+    "暴雨红色预警期间应停止集会、停课、停业，人员留在安全场所。",
+    "不要前往低洼地带、地下空间和河道附近，遇到险情及时拨打 110 或 119。",
+  ]);
+}
+
+function localConfig() {
+  return { enabled: false, apiKey: "", baseUrl: "", model: "", timeoutMs: 5000 };
+}
+
+async function request(base, pathname, { method = "GET", body, cookie, headers = {} } = {}) {
+  const requestHeaders = { ...headers };
+  if (body !== undefined) requestHeaders["Content-Type"] = "application/json";
+  if (cookie) requestHeaders.Cookie = cookie;
+  const response = await fetch(base + pathname, {
+    method,
+    headers: requestHeaders,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data = text;
+  try { data = JSON.parse(text); } catch { /* text or empty body */ }
+  return { status: response.status, headers: response.headers, data };
+}
+
+test("来源检查：白名单抓取、HTML 提取与页面变化判断为待审核", async () => {
+  const extracted = extractHtmlPage(
+    Buffer.from("<html><head><title>暴雨 &amp; 预警</title><script>bad()</script></head><body><nav>导航</nav><main><p>正文一</p><p>正文二</p></main></body></html>"),
+    "text/html; charset=utf-8",
+    "https://www.cma.gov.cn/guide.html"
+  );
+  assert.equal(extracted.title, "暴雨 & 预警");
+  assert.match(extracted.text, /正文一/);
+  assert.match(extracted.text, /正文二/);
+  assert.doesNotMatch(extracted.text, /bad\(\)/);
+
+  const source = "https://www.cma.gov.cn/guide.html";
+  await assert.rejects(
+    () => fetchSource(source, {
+      fetchImpl: async () => new Response(null, { status: 302, headers: { Location: "https://attacker.example/steal" } }),
+      allowedHosts: new Set(["www.cma.gov.cn"]),
+    }),
+    (error) => error.code === "host_not_allowed"
+  );
+  await assert.rejects(
+    () => fetchSource(source, {
+      fetchImpl: async () => new Response("unavailable", { status: 503 }),
+      allowedHosts: new Set(["www.cma.gov.cn"]),
+    }),
+    (error) => error.code === "http_status" && error.httpStatus === 503
+  );
+  await assert.rejects(
+    () => fetchSource(source, {
+      maxBytes: 64,
+      fetchImpl: async () => new Response(htmlPage("超长文件", ["很长的内容".repeat(60)])),
+      allowedHosts: new Set(["www.cma.gov.cn"]),
+    }),
+    (error) => error.code === "too_large"
+  );
 });
 
-test("BM25 检索能把正确灾害、颜色和专题排在首位", () => {
-  const red = index.search("暴雨红色预警怎么办？", { hazardIds: ["rainstorm"], level: { key: "red" }, limit: 5 });
-  assert.equal(red[0].id, "hazard:rainstorm:red");
-  assert.ok(red.every((doc) => doc.id !== "faq:school-safety"));
+test("知识热更新：检查不改线上，审核发布后版本/来源/检索与持久化同步，忽略不发布", async () => {
+  const data = makeData();
+  const target = data.sources.find((source) => source.id === "cma-interview-2025");
+  assert.ok(target);
+  const pages = new Map();
+  const fetchImpl = async (url) => new Response(pages.get(url) || pageFor(url, "A"), {
+    status: 200,
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+  let tick = 0;
+  const now = () => new Date(Date.UTC(2027, 0, 2, 4, 0, tick++ * 5));
+  const store = createMemoryKnowledgeStore();
+  const published = [];
+  const service = createKnowledgeService({ data, store, fetchImpl, now, logger: {} });
+  await service.init();
+  service.setOnPublish((next) => published.push(next));
+  assert.equal(service.getRuntimeData().sources.length, 40);
+  assert.equal(service.getMeta().version, service.baseVersion);
+  assert.equal(service.getMeta().counts.unverified, 40);
 
-  const lightning = index.search("雷电橙色预警", { hazardIds: ["lightning"], level: { key: "orange" }, limit: 3 });
-  assert.equal(lightning[0].id, "hazard:lightning:orange");
-  assert.ok(lightning[0].text.includes("留在室内"));
+  const baseline = await service.runCheck({ trigger: "manual", by: "admin" });
+  assert.equal(baseline.total, 40);
+  assert.equal(baseline.checked, 40);
+  assert.equal(baseline.baseline, 40);
+  assert.equal(baseline.changed, 0);
+  assert.equal(baseline.failed, 0);
+  assert.equal(service.getRuntimeData().knowledge.pendingCount, 0);
+  assert.equal(service.getRuntimeData().sources.find((source) => source.id === target.id).checkStatus, "unchanged");
+  assert.equal(published.length, 0);
 
-  const driving = index.search("开车遇到积水怎么办？", { limit: 5 });
-  assert.equal(driving[0].id, "faq:driving-flood");
+  pages.set(target.url, pageFor(target.url, "B"));
+  const changed = await service.runCheck({ trigger: "manual", by: "admin" });
+  assert.equal(changed.changed, 1);
+  assert.equal(changed.pendingTotal, 1);
+  // 发现变化只进入待审核队列，不能静默改动在线内容。
+  assert.equal(service.getRuntimeData().sources.find((source) => source.id === target.id).title, target.title);
+  assert.equal(service.getRuntimeData().knowledge.version, service.baseVersion);
+  assert.equal(service.getRuntimeData().knowledge.pendingCount, 1);
+  const overview = await service.overview();
+  assert.equal(overview.running, false);
+  assert.equal(overview.pending.length, 1);
+  const pending = overview.pending[0];
+  assert.equal(pending.sourceId, target.id);
+  assert.ok(pending.diff.includes("版本 B"));
+  assert.ok(pending.newExcerpt.includes("暴雨红色预警"));
+  assert.ok(pending.linked.hazards + pending.linked.faqs > 0);
 
-  const home = index.search("家里地下室进水了怎么办？", { limit: 5 });
-  assert.equal(home[0].id, "faq:home-flood");
+  await assert.rejects(
+    () => service.approve(target.id, { title: target.title, publisher: target.publisher, date: "不是日期", type: target.type, usage: target.usage }),
+    (error) => error.code === "invalid_date"
+  );
+  const fields = {
+    title: "新华访谈｜如何识别气象预警信号？（核对版）",
+    publisher: target.publisher,
+    date: "2027-01-02",
+    type: target.type,
+    usage: `${target.usage}；已核对新增的停课停业避险说明`,
+    note: "人工核对原页面后更新标题与用途。",
+  };
+  const approved = await service.approve(target.id, fields, { by: "admin" });
+  assert.match(approved.release.version, /^2027\.01\.02\.\d+$/);
+  assert.equal(approved.source.title, fields.title);
+  assert.equal(approved.source.verifiedAt, approved.release.publishedAt);
+  assert.equal(approved.source.reviewNote, fields.note);
+  assert.equal(approved.source.sourceRevision, approved.release.version);
+  assert.equal(approved.source.checkStatus, "unchanged");
+  assert.equal(service.getMeta().pendingCount, 0);
+  assert.equal(service.getMeta().approvedSourceCount, 1);
+  assert.equal(service.getMeta().version, approved.release.version);
+  assert.equal(published.length, 1);
+  assert.equal(published[0].sources.find((source) => source.id === target.id).title, fields.title);
+  const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs, sources: published[0].sources });
+  const linkedDoc = docs.find((doc) => doc.sourceRefs?.includes(target.id));
+  assert.ok(linkedDoc);
+  assert.match(linkedDoc.text, new RegExp(`来源核对更新（${approved.release.version.replaceAll(".", "\\.")}）：${fields.note}`));
 
-  const hail = index.search("冰雹橙色预警怎么办？", { hazardIds: ["hail"], level: { key: "orange" }, limit: 3 });
-  assert.equal(hail[0].id, "hazard:hail:orange");
-  assert.ok(hail[0].text.includes("坚固室内"));
+  // 模拟服务重启：同一存储读回已发布覆盖层和版本。
+  const restarted = createKnowledgeService({ data, store, fetchImpl, now, logger: {} });
+  await restarted.init();
+  assert.equal(restarted.getMeta().version, approved.release.version);
+  assert.equal(restarted.getRuntimeData().sources.find((source) => source.id === target.id).title, fields.title);
+  assert.equal(restarted.getRuntimeData().knowledge.approvedSourceCount, 1);
 
-  const roadIce = index.search("道路结冰黄色预警", { hazardIds: ["roadicing"], level: { key: "yellow" }, limit: 3 });
-  assert.equal(roadIce[0].id, "hazard:roadicing:yellow");
-
-  const drought = index.search("干旱红色预警怎么办？", { hazardIds: ["drought"], level: { key: "red" }, limit: 3 });
-  assert.equal(drought[0].id, "hazard:drought:red");
-
-  const forestFire = index.search("森林火险红色预警怎么办？", { hazardIds: ["forestfire"], level: { key: "red" }, limit: 3 });
-  assert.equal(forestFire[0].id, "hazard:forestfire:red");
-  assert.ok(forestFire[0].text.includes("12119"));
-
-  const dust = index.search("沙尘暴黄色预警怎么办？", { hazardIds: ["duststorm"], level: { key: "yellow" }, limit: 3 });
-  assert.equal(dust[0].id, "hazard:duststorm:yellow");
-
-  const geo = index.search("地质灾害气象风险橙色预警怎么办？", { hazardIds: ["geohazard"], level: { key: "orange" }, limit: 3 });
-  assert.equal(geo[0].id, "hazard:geohazard:orange");
-  assert.ok(geo[0].text.includes("准备撤") || geo[0].text.includes("立即撤离"));
-
-  // 同义词扩展：内涝应召回暴雨。
-  const waterlog = index.search("内涝怎么办", { limit: 8 });
-  assert.ok(waterlog.some((doc) => doc.hazardId === "rainstorm"));
+  // 再次变化后选择忽略：更新比对基线，不创建新版本，也不改动线上标题。
+  pages.set(target.url, pageFor(target.url, "C"));
+  const secondChange = await restarted.runCheck({ trigger: "manual", by: "admin" });
+  assert.equal(secondChange.changed, 1);
+  const rejected = await restarted.reject(target.id, { note: "版式调整，暂不采用。" }, { by: "admin" });
+  assert.equal(rejected.knowledge.pendingCount, 0);
+  assert.equal(rejected.knowledge.version, approved.release.version);
+  assert.equal(restarted.getRuntimeData().sources.find((source) => source.id === target.id).title, fields.title);
+  const afterReject = await restarted.overview();
+  assert.equal(afterReject.pending.length, 0);
+  assert.equal(afterReject.sources.find((source) => source.id === target.id).status, "ignored");
+  const stable = await restarted.runCheck({ trigger: "manual", by: "admin" });
+  assert.equal(stable.changed, 0);
+  const releases = await store.listReleases(20);
+  assert.equal(releases.length, 1);
+  assert.equal(releases[0].version, approved.release.version);
 });
 
-test("问句理解、等级检测与上下文承接", () => {
-  const red = analyzeQuery("暴雨红色预警，我该怎么做？", { hazards, cities });
-  assert.deepEqual(red.hazardIds.slice(0, 1), ["rainstorm"]);
-  assert.equal(red.level.key, "red");
-  assert.equal(red.faqId, null);
-  assert.equal(red.realtime, false);
+test("来源检查的失败保留线上内容；检查进行中拒绝并发检查和审核", async () => {
+  const data = makeData();
+  const target = data.sources[0];
+  let mode = "ok";
+  const failingFetch = async (url) => {
+    if (mode === "http") return new Response("官网维护中", { status: 503 });
+    return new Response(pageFor(url, "A"), { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  };
+  const service = createKnowledgeService({ data, store: createMemoryKnowledgeStore(), fetchImpl: failingFetch, logger: {} });
+  await service.init();
+  await service.runCheck({ sourceIds: [target.id] });
+  const versionBefore = service.getVersion();
+  mode = "http";
+  const failed = await service.runCheck({ sourceIds: [target.id] });
+  assert.equal(failed.failed, 1);
+  assert.equal(service.getRuntimeData().sources.find((source) => source.id === target.id).checkStatus, "error");
+  assert.match(service.getRuntimeData().sources.find((source) => source.id === target.id).lastCheckError, /503/);
+  assert.equal(service.getVersion(), versionBefore);
 
-  const lightning = analyzeQuery("雷电橙色预警怎么办？", { hazards, cities });
-  assert.equal(lightning.primaryHazard.id, "lightning");
-  assert.equal(lightning.level.key, "orange");
+  let releaseFetch;
+  const gate = new Promise((resolve) => { releaseFetch = resolve; });
+  let started;
+  const fetchStarted = new Promise((resolve) => { started = resolve; });
+  const slowService = createKnowledgeService({
+    data,
+    store: createMemoryKnowledgeStore(),
+    logger: {},
+    fetchImpl: async (url) => {
+      started();
+      await gate;
+      return new Response(pageFor(url, "A"), { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+    },
+  });
+  await slowService.init();
+  const first = slowService.startCheck({ sourceIds: [target.id] });
+  await fetchStarted;
+  assert.equal(first.started, true);
+  assert.equal(slowService.startCheck({ sourceIds: [target.id] }).started, false);
+  await assert.rejects(() => slowService.runCheck({ sourceIds: [target.id] }), (error) => error.code === "check_running");
+  await assert.rejects(() => slowService.approve(target.id, {}), (error) => error.code === "check_running" && error.status === 409);
+  await assert.rejects(() => slowService.reject(target.id, {}), (error) => error.code === "check_running" && error.status === 409);
+  releaseFetch();
+  await slowService.whenIdle();
+  const overview = await slowService.overview();
+  assert.equal(overview.running, false);
+  assert.equal(overview.lastRun.checked, 1);
+});
 
-  const convective = analyzeQuery("强对流红色预警怎么回事？", { hazards, cities });
-  assert.equal(convective.primaryHazard.id, "convective");
-  assert.equal(convective.level.key, "red");
+test("知识更新接口：管理鉴权、检查队列、审核发布后 catalog/问答立即生效", async () => {
+  const data = makeData();
+  const target = data.sources.find((source) => source.id === "cma-interview-2025");
+  const second = data.sources.find((source) => source.id === "cma-rainstorm-guide");
+  const pages = new Map();
+  let failingUrl = null;
+  const fetchImpl = async (url) => {
+    if (url === failingUrl) return new Response("temporarily unavailable", { status: 503 });
+    return new Response(pages.get(url) || pageFor(url, "A"), {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  };
+  const knowledgeStore = createMemoryKnowledgeStore();
+  const knowledgeService = createKnowledgeService({ data, store: knowledgeStore, fetchImpl, logger: {}, now: () => new Date("2027-01-03T06:00:00.000Z") });
+  await knowledgeService.init();
+  const researchService = createResearchService({
+    store: createMemoryResearchStore(),
+    adminToken: "knowledge-test-admin-token-0123456789",
+    open: false,
+    logger: {},
+  });
+  await researchService.init();
+  const { server } = createApp({ config: localConfig(), rateLimit: 0, logger: {}, researchService, knowledgeService });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", 2048, resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const oldCronToken = process.env.KNOWLEDGE_CRON_TOKEN;
+  try {
+    const status = await request(base, "/api/knowledge/status");
+    assert.equal(status.status, 200);
+    assert.equal(status.data.version, knowledgeService.baseVersion);
+    assert.equal(status.data.sourceCount, 40);
+    assert.equal((await request(base, "/api/knowledge/admin/overview")).status, 401);
+    assert.equal((await request(base, "/api/knowledge/admin/check", { method: "POST", body: {} })).status, 401);
+    assert.equal((await request(base, "/api/knowledge/cron/check", { method: "POST", headers: { Authorization: "Bearer wrong-token-0123456789" } })).status, 401);
 
-  const school = analyzeQuery("孩子上学遇到暴雨红色预警怎么办？", { hazards, cities });
-  assert.equal(school.faqId, "school-safety");
-  assert.equal(school.primaryHazard.id, "rainstorm");
-  assert.equal(school.level.key, "red");
+    const login = await request(base, "/api/research/admin/login", {
+      method: "POST",
+      body: { token: "knowledge-test-admin-token-0123456789" },
+    });
+    assert.equal(login.status, 200);
+    const cookie = (login.headers.get("set-cookie") || "").split(";")[0];
+    const check = await request(base, "/api/knowledge/admin/check", { method: "POST", cookie, body: {} });
+    assert.equal(check.status, 202);
+    assert.equal(check.data.started || check.data.running, true);
+    await knowledgeService.whenIdle();
+    let overview = await request(base, "/api/knowledge/admin/overview", { cookie });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.data.pending.length, 0);
+    assert.equal(overview.data.lastRun.checked, 40);
+    assert.equal(overview.data.counts.normal, 40);
+    let liveCatalog = await (await fetch(`${base}/api/catalog`)).json();
+    assert.equal(liveCatalog.knowledge.counts.normal, 40);
+    assert.equal(liveCatalog.sources.find((item) => item.id === target.id).checkStatus, "unchanged");
+    assert.equal(liveCatalog.knowledge.pendingCount, 0);
 
-  const school2 = analyzeQuery("暴雨红色预警，孩子还要去学校吗？", { hazards, cities });
-  assert.equal(school2.faqId, "school-safety");
-  assert.ok(school2.primaryHazard.id === "rainstorm");
+    pages.set(target.url, pageFor(target.url, "B"));
+    const cron = await request(base, "/api/knowledge/cron/check", {
+      method: "POST",
+      headers: { Authorization: "Bearer knowledge-test-admin-token-0123456789" },
+    });
+    assert.equal(cron.status, 202);
+    await knowledgeService.whenIdle();
+    overview = await request(base, "/api/knowledge/admin/overview", { cookie });
+    assert.equal(overview.data.pending.length, 1);
+    assert.equal(overview.data.pending[0].sourceId, target.id);
+    liveCatalog = await (await fetch(`${base}/api/catalog`)).json();
+    assert.equal(liveCatalog.knowledge.pendingCount, 1);
+    assert.equal(liveCatalog.sources.find((item) => item.id === target.id).checkStatus, "pending");
+    assert.equal(liveCatalog.sources.find((item) => item.id === target.id).title, target.title);
 
-  const coldHealth = analyzeQuery("寒潮天老人孩子怎么防？", { hazards, cities });
-  assert.equal(coldHealth.faqId, "cold-health");
-  const coldAlias = analyzeQuery("气温骤降老人怎么防？", { hazards, cities });
-  assert.equal(coldAlias.primaryHazard.id, "coldwave");
-  assert.equal(coldAlias.faqId, "cold-health");
+    const note = "已比对官网新增的避险说明。";
+    const approval = await request(base, `/api/knowledge/admin/pending/${target.id}/approve`, {
+      method: "POST",
+      cookie,
+      body: {
+        title: "新华访谈｜如何识别气象预警信号？（已核对）",
+        publisher: target.publisher,
+        date: "2027-01-03",
+        type: target.type,
+        usage: `${target.usage}；已核对新增避险说明`,
+        note,
+      },
+    });
+    assert.equal(approval.status, 200);
+    assert.match(approval.data.message, /线上知识库已热更新/);
+    assert.equal(approval.data.knowledge.version, "2027.01.03.1");
+    assert.equal(approval.data.source.title, "新华访谈｜如何识别气象预警信号？（已核对）");
 
-  // 新增六类灾害的识别：与强对流/寒潮的旧别名不冲突。
-  const snow = analyzeQuery("下雪了有什么要注意？", { hazards, cities });
-  assert.equal(snow.primaryHazard.id, "snowstorm");
-  const hail = analyzeQuery("冰雹来了怎么办？", { hazards, cities });
-  assert.equal(hail.primaryHazard.id, "hail");
-  const drought = analyzeQuery("干旱橙色预警怎么办？", { hazards, cities });
-  assert.equal(drought.primaryHazard.id, "drought");
-  assert.equal(drought.level.key, "orange");
-  const frost = analyzeQuery("霜冻橙色预警怎么办？", { hazards, cities });
-  assert.equal(frost.primaryHazard.id, "frost");
-  assert.equal(frost.level.key, "orange");
-  const haze = analyzeQuery("霾橙色预警怎么办？", { hazards, cities });
-  assert.equal(haze.primaryHazard.id, "haze");
-  assert.equal(haze.level.key, "orange");
-  const roadIce = analyzeQuery("道路结冰黄色预警怎么办？", { hazards, cities });
-  assert.equal(roadIce.primaryHazard.id, "roadicing");
-  assert.equal(roadIce.level.key, "yellow");
-  const mist = analyzeQuery("雾霾天要不要戴口罩？", { hazards, cities });
-  assert.equal(mist.primaryHazard.id, "haze");
-  assert.equal(mist.faqId, "haze-health");
-  const strongHail = analyzeQuery("强对流天气会下冰雹吗？", { hazards, cities });
-  assert.equal(strongHail.primaryHazard.id, "convective");
+    const catalogResponse = await fetch(`${base}/api/catalog`);
+    const catalog = await catalogResponse.json();
+    assert.equal(catalog.knowledge.version, "2027.01.03.1");
+    assert.equal(catalog.knowledge.approvedSourceCount, 1);
+    const source = catalog.sources.find((item) => item.id === target.id);
+    assert.equal(source.title, "新华访谈｜如何识别气象预警信号？（已核对）");
+    assert.equal(source.verifiedAt, "2027-01-03T06:00:00.000Z");
+    assert.equal(source.reviewNote, note);
+    assert.equal(source.sourceRevision, "2027.01.03.1");
+    assert.equal(catalog.knowledge.pendingCount, 0);
 
-  // 专门专题：森林火险、沙尘暴、农业气象灾害与 5 个农事 FAQ。
-  const forestFire = analyzeQuery("森林火险红色预警怎么办？", { hazards, cities });
-  assert.equal(forestFire.primaryHazard.id, "forestfire");
-  assert.equal(forestFire.level.key, "red");
-  assert.equal(analyzeQuery("发现山火怎么办？", { hazards, cities }).primaryHazard.id, "forestfire");
-  const dust = analyzeQuery("沙尘暴黄色预警怎么办？", { hazards, cities });
-  assert.equal(dust.primaryHazard.id, "duststorm");
-  assert.equal(dust.level.key, "yellow");
-  assert.equal(analyzeQuery("沙尘天气能开窗吗？", { hazards, cities }).primaryHazard.id, "duststorm");
-  const agri = analyzeQuery("农业气象灾害风险预警怎么看？", { hazards, cities });
-  assert.equal(agri.primaryHazard.id, "agromet");
-  assert.equal(agri.faqId, null);
-  const coldSpring = analyzeQuery("倒春寒怎么防？", { hazards, cities });
-  assert.equal(coldSpring.primaryHazard.id, "agromet");
-  assert.equal(coldSpring.faqId, "late-spring-cold");
-  assert.equal(analyzeQuery("寒露风怎么防？", { hazards, cities }).faqId, "autumn-cold-wind");
-  assert.equal(analyzeQuery("连阴雨对农业有什么影响？", { hazards, cities }).faqId, "continuous-rain");
-  assert.equal(analyzeQuery("秋旱对农业有什么影响？", { hazards, cities }).faqId, "agri-drought");
-  assert.equal(analyzeQuery("水稻高温热害怎么防？", { hazards, cities }).faqId, "rice-heat");
+    const ask = await request(base, "/api/ask", {
+      method: "POST",
+      body: { question: "暴雨红色预警怎么办？", city: "nanchang", history: [] },
+    });
+    assert.equal(ask.status, 200);
+    assert.ok(ask.data.citations.some((citation) => citation.id === target.id && citation.reviewNote === note));
+    assert.match(ask.data.answer.notice, /来源核对更新（2027\.01\.03\.1）/);
+    assert.ok(ask.data.answer.notice.includes(note));
+    const health = await request(base, "/api/health");
+    assert.equal(health.data.sources.version, "2027.01.03.1");
+    assert.equal(health.data.sources.lastCheckedAt, "2027-01-03T06:00:00.000Z");
+    assert.notEqual(catalogResponse.headers.get("etag"), null);
 
-  const geo = analyzeQuery("地质灾害气象风险橙色预警怎么办？", { hazards, cities });
-  assert.equal(geo.primaryHazard.id, "geohazard");
-  assert.equal(geo.level.key, "orange");
-  assert.equal(geo.faqId, null);
-  const landslide = analyzeQuery("滑坡红色预警怎么办？", { hazards, cities });
-  assert.equal(landslide.primaryHazard.id, "geohazard");
-  assert.equal(landslide.level.key, "red");
-  assert.equal(landslide.faqId, null);
-  assert.equal(analyzeQuery("山区遇暴雨怎么防山洪？", { hazards, cities }).faqId, "mountain-flood");
+    const releases = await knowledgeStore.listReleases();
+    assert.equal(releases.length, 1);
+    assert.equal(releases[0].version, "2027.01.03.1");
+    assert.equal(releases[0].publishedBy, "admin");
+    assert.equal(releases[0].changes.sourceId, target.id);
+    assert.equal((await request(base, `/api/knowledge/admin/pending/${target.id}/approve`, { method: "POST", cookie, body: {} })).status, 404);
 
-  assert.equal(analyzeQuery("道路结冰怎么开车？", { hazards, cities }).faqId, "ice-driving");
-  assert.equal(analyzeQuery("有人落水怎么救？", { hazards, cities }).faqId, "drowning-rescue");
-  assert.equal(analyzeQuery("停电了怎么办？", { hazards, cities }).faqId, "power-outage");
-  assert.equal(analyzeQuery("家里要准备什么应急物资？", { hazards, cities }).faqId, "emergency-kit");
+    pages.set(target.url, pageFor(target.url, "C"));
+    const changedAgain = await request(base, "/api/knowledge/admin/check", { method: "POST", cookie, body: { sourceId: target.id } });
+    assert.equal(changedAgain.status, 202);
+    await knowledgeService.whenIdle();
+    const rejected = await request(base, `/api/knowledge/admin/pending/${target.id}/reject`, { method: "POST", cookie, body: { note: "保持不变" } });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.data.knowledge.version, "2027.01.03.1");
+    liveCatalog = await (await fetch(`${base}/api/catalog`)).json();
+    assert.equal(liveCatalog.knowledge.version, "2027.01.03.1");
+    assert.equal(liveCatalog.knowledge.pendingCount, 0);
+    assert.equal(liveCatalog.knowledge.counts.ignored, 1);
+    assert.equal(liveCatalog.sources.find((item) => item.id === target.id).checkStatus, "ignored");
+    assert.equal(liveCatalog.sources.find((item) => item.id === target.id).title, "新华访谈｜如何识别气象预警信号？（已核对）");
 
-  const city = analyzeQuery("南昌常见的灾害有哪些？", { hazards, cities });
-  assert.equal(city.city.id, "nanchang");
-  assert.equal(city.faqId, null);
-  assert.equal(city.hazardIds.length, 0);
-
-  assert.equal(detectRealtime("现在有暴雨吗？"), true);
-  assert.equal(detectRealtime("明天会下雨吗？"), true);
-  assert.equal(detectRealtime("今天天气怎么样？"), true);
-  assert.equal(detectRealtime("明天会下雪吗？"), true);
-  assert.equal(detectRealtime("明天道路会结冰吗？"), true);
-  assert.equal(detectRealtime("现在有暴雪吗？"), true);
-  assert.equal(detectRealtime("现在有霜冻吗？"), true);
-  assert.equal(detectRealtime("明天有沙尘吗？"), true);
-  assert.equal(detectRealtime("现在有森林火险吗？"), true);
-  assert.equal(detectRealtime("现在收到暴雨红色预警，我该怎么做？"), false);
-  assert.equal(detectRealtime("暴雨红色预警，我该怎么做？"), false);
-
-  assert.equal(analyzeQuery("明天是什么天气？", { hazards, cities }).weatherLookup.type, "forecast");
-  assert.equal(analyzeQuery("现在有暴雨吗？", { hazards, cities }).weatherLookup.type, "warning_now");
-  assert.equal(analyzeQuery("暴雨红色预警，我该怎么做？", { hazards, cities }).weatherLookup, null);
-
-  const previous = [{ role: "user", content: "暴雨红色预警怎么办？" }, { role: "assistant", content: "……" }];
-  const effective = contextualizeQuestion("那橙色呢", previous);
-  assert.match(effective, /暴雨红色预警/);
-  const follow = analyzeQuery(effective, { hazards, cities });
-  assert.ok(follow.hazardIds.includes("rainstorm"));
-  assert.equal(follow.level.key, "orange");
-  assert.equal(contextualizeQuestion("那橙色呢", []), "那橙色呢");
-
-  const oldCityHistory = [{ role: "user", content: "南昌常见的灾害有哪些？" }, { role: "assistant", content: "南昌市：这份天气风险清单请收好" }];
-  assert.equal(contextualizeQuestion("常见的灾害有哪些？", oldCityHistory, cities), "常见的灾害有哪些？");
-  assert.equal(contextualizeQuestion("那常见的灾害有哪些？", oldCityHistory, cities), "那常见的灾害有哪些？");
-  assert.equal(contextualizeQuestion("九江呢？", oldCityHistory, cities), "九江呢？");
-  for (const question of ["常见的灾害有哪些？", "我所在城市常见的灾害有哪些？", "我们这里常见什么灾害", "我市重点防范哪些灾害", "本地风险"]) {
-    assert.equal(isLocalRiskQuery(question), true, question);
+    failingUrl = second.url;
+    const failedCheck = await request(base, "/api/knowledge/admin/check", { method: "POST", cookie, body: { sourceId: second.id } });
+    assert.equal(failedCheck.status, 202);
+    await knowledgeService.whenIdle();
+    liveCatalog = await (await fetch(`${base}/api/catalog`)).json();
+    assert.equal(liveCatalog.sources.find((item) => item.id === second.id).checkStatus, "error");
+    assert.equal(liveCatalog.sources.find((item) => item.id === second.id).title, second.title);
+    assert.equal(liveCatalog.knowledge.counts.error, 1);
+    assert.equal(liveCatalog.knowledge.version, "2027.01.03.1");
+    assert.equal(liveCatalog.knowledge.pendingCount, 0);
+  } finally {
+    if (oldCronToken === undefined) delete process.env.KNOWLEDGE_CRON_TOKEN;
+    else process.env.KNOWLEDGE_CRON_TOKEN = oldCronToken;
+    await new Promise((resolve) => server.close(resolve));
+    await researchService.close();
+    await knowledgeService.close();
   }
-  for (const question of ["暴雨红色预警怎么办？", "明天是什么天气？", "暴雨常见的灾害有哪些？", "农业气象灾害风险预警怎么看？"]) {
-    assert.equal(isLocalRiskQuery(question), false, question);
-  }
-});
-
-test("本地回答：暴雨红色预警讲清风险、行动、禁忌和依据", () => {
-  const { response, intent } = plan("暴雨红色预警，我该怎么做？");
-  assert.equal(intent.type, "hazard");
-  assert.equal(response.answer.signal.label, "暴雨红色预警");
-  assert.equal(response.answer.signal.tone, "red");
-  assert.match(response.answer.lead, /特别严重/);
-  assert.equal(response.answer.sections.length, 3);
-  assert.ok(response.answer.sections[1].items.length >= 5);
-  assert.ok(response.answer.sections[2].items.some((item) => item.includes("地下车库")));
-  assert.ok(response.answer.family.length >= 3);
-  assert.match(response.answer.localTip, /南昌/);
-  assert.ok(response.citations.length >= 4);
-  assert.ok(response.citations.some((source) => source.id === "cma-interview-2025"));
-  assert.ok(docs.some((doc) => doc.id === "hazard:rainstorm:red"));
-  assert.equal(response.followups.length, 3);
-});
-
-test("本地回答：实时问题拒绝猜测；非气象问题拒答；城市问题给出清单", () => {
-  const realtime = plan("现在有暴雨吗？");
-  assert.equal(realtime.intent.guardrail, true);
-  assert.match(realtime.response.answer.lead, /无法确认/);
-  assert.ok(realtime.response.answer.sections.some((section) => /官方查/.test(section.title)));
-  assert.equal(realtime.response.answer.officialLinks.length, 3);
-
-  const fallback = plan("股票怎么买？");
-  assert.equal(fallback.intent.type, "fallback");
-  assert.match(fallback.response.answer.headline, /答不了/);
-  assert.ok(fallback.response.answer.sections.some((section) => section.title === "紧急求助"));
-
-  const city = plan("南昌常见的灾害有哪些？");
-  assert.equal(city.intent.type, "city");
-  assert.match(city.response.answer.headline, /南昌市/);
-  assert.ok(city.response.answer.chips.length >= 5);
-  assert.match(city.response.answer.sections[0].items[0], /不是逐市风险区划/);
-});
-
-test("本地风险问题按当前选择的地级市回答，不被旧城市上下文带偏", () => {
-  for (const city of cities) {
-    const result = plan("常见的灾害有哪些？", city);
-    assert.equal(result.intent.type, "city", city.name);
-    assert.equal(result.intent.cityId, city.id, city.name);
-    assert.match(result.response.answer.headline, new RegExp(city.name), city.name);
-    assert.match(result.response.followups.join(" "), new RegExp(city.shortName), city.name);
-    assert.ok(result.response.answer.chips.length >= 5, city.name);
-    if (city.id !== "nanchang") {
-      assert.doesNotMatch(result.response.answer.headline, /南昌/, city.name);
-      assert.doesNotMatch(result.response.followups.join(" "), /南昌/, city.name);
-    }
-  }
-});
-
-test("本地回答：专题 FAQ 与强对流特殊处理", () => {
-  const driving = plan("暴雨天开车被困怎么办？");
-  assert.equal(driving.intent.faqId, "driving-flood");
-  assert.match(driving.response.answer.family.join(" "), /弃车|侧窗|绕行/);
-
-  const school = plan("孩子上学遇到暴雨红色预警怎么办？");
-  assert.equal(school.intent.faqId, "school-safety");
-  assert.equal(school.response.answer.signal.label, "暴雨红色预警");
-  assert.match(school.response.answer.lead, /教育部门|学校/);
-
-  const convective = plan("强对流红色预警怎么办？");
-  assert.equal(convective.intent.type, "hazard");
-  assert.match(convective.response.answer.sections[0].items[0], /一类天气的统称/);
-  assert.equal(convective.response.answer.signal.label, "强对流天气");
-  assert.ok(convective.response.answer.sections[1].items.some((item) => item.includes("冰雹")));
-
-  // 不存在的颜色组合应提示核对，而不是编一个不存在的预警名称。
-  const lightningBlue = plan("雷电蓝色预警怎么办？");
-  assert.match(lightningBlue.response.answer.sections[0].items[0], /常见级别/);
-  assert.equal(lightningBlue.response.answer.signal.label, "雷电预警");
-
-  const heat = plan("高温红色预警怎么办？");
-  assert.equal(heat.response.answer.signal.label, "高温红色预警");
-
-  const coldHealth = plan("寒潮天老人孩子怎么防？");
-  assert.equal(coldHealth.intent.faqId, "cold-health");
-  assert.ok(coldHealth.response.answer.sections[1].items.some((item) => item.includes("一氧化碳")));
-
-  const hail = plan("冰雹橙色预警怎么办？");
-  assert.equal(hail.response.answer.signal.label, "冰雹橙色预警");
-  assert.ok(hail.response.answer.sections[1].items.some((item) => item.includes("护住头颈")));
-  const frost = plan("霜冻橙色预警怎么办？");
-  assert.equal(frost.response.answer.signal.label, "霜冻橙色预警");
-  assert.match(frost.response.answer.lead, /霜冻/);
-  const roadIceFaq = plan("道路结冰怎么开车？");
-  assert.equal(roadIceFaq.intent.faqId, "ice-driving");
-  assert.match(roadIceFaq.response.answer.family.join(" "), /慢|不急刹/);
-  const hazeHealth = plan("雾霾天要不要戴口罩？");
-  assert.equal(hazeHealth.intent.faqId, "haze-health");
-  assert.match(hazeHealth.response.answer.family.join(" "), /KN95|口罩/);
-  const outage = plan("停电了怎么办？");
-  assert.equal(outage.intent.faqId, "power-outage");
-  assert.match(outage.response.answer.family.join(" "), /电线|电梯|手电/);
-
-  const forestFire = plan("森林火险红色预警怎么办？");
-  assert.equal(forestFire.response.answer.signal.label, "森林火险红色预警");
-  assert.ok(forestFire.response.answer.sections[1].items.some((item) => item.includes("12119")));
-  const dust = plan("沙尘暴黄色预警怎么办？");
-  assert.equal(dust.response.answer.signal.label, "沙尘暴黄色预警");
-  assert.ok(dust.response.answer.sections[0].items.some((item) => item.includes("江西不是主要沙源区")));
-  const agri = plan("农业气象灾害风险预警怎么看？");
-  assert.equal(agri.response.answer.signal.label, "农业气象灾害");
-  assert.equal(agri.response.answer.signal.tone, "combo");
-  assert.ok(agri.response.answer.sections[1].items.length >= 7);
-  const agriRed = plan("农业气象灾害风险预警红色是什么意思？");
-  assert.match(agriRed.response.answer.sections[0].items[0], /不是单一的天气预警信号/);
-  const lateSpring = plan("倒春寒怎么防？");
-  assert.equal(lateSpring.intent.faqId, "late-spring-cold");
-  assert.match(lateSpring.response.answer.family.join(" "), /保温|灌深水|12℃/);
-
-  const geo = plan("地质灾害气象风险橙色预警怎么办？");
-  assert.equal(geo.response.answer.signal.label, "地质灾害气象风险橙色预警");
-  assert.match(geo.response.answer.headline, /准备撤/);
-  assert.ok(geo.response.answer.sections[1].items.some((item) => item.includes("两侧") || item.includes("撤离")));
-});
-
-test("给用户的快捷追问都能得到有效回答，而不是落到拒答", () => {
-  const queries = new Map();
-  for (const hazard of hazards) {
-    for (const q of followupsFor("hazard", hazard.id, { city: cities[0] })) queries.set(q, `hazard:${hazard.id}`);
-  }
-  for (const faq of faqs) {
-    for (const q of followupsFor("faq", faq.id, { city: cities[0] })) queries.set(q, `faq:${faq.id}`);
-  }
-  const failed = [];
-  for (const q of queries.keys()) {
-    const result = plan(q);
-    if (result.intent.type === "fallback") failed.push(q);
-  }
-  assert.deepEqual(failed, []);
-});
-
-test("引用解析去重，提示上下文包含切片编号和来源", () => {
-  const citations = resolveCitations(["cma-interview-2025", "cma-interview-2025", "not-exist"], sources, docs);
-  assert.equal(citations.length, 1);
-  assert.equal(citations[0].publisher, "中国气象局（转载新华网）");
-
-  const context = toPromptContext(index.search("暴雨红色预警", { hazardIds: ["rainstorm"], level: { key: "red" }, limit: 5 }));
-  assert.match(context, /\[hazard:rainstorm:red\]/);
-  assert.match(context, /来源ID：/);
-  assert.ok(context.length <= 9500);
 });

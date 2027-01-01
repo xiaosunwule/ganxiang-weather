@@ -1,9 +1,18 @@
 const app = document.getElementById("adminApp");
+const knowledgeApp = document.getElementById("knowledgeAdmin");
 const LIVE_REFRESH_MS = 10000;
 let currentSummary = null;
+let currentKnowledge = null;
+let knowledgeSignatureValue = "";
 let liveTimer = null;
+let knowledgeFollowupTimer = null;
 let liveEnabled = true;
 let loading = false;
+let knowledgeLoading = false;
+let knowledgeDraftDirty = false;
+let knowledgeActionBusy = false;
+let knowledgeNotice = "";
+let knowledgeError = "";
 let lastUpdatedAt = null;
 const filters = { group: "all", status: "all", quality: "all", sort: "default", query: "" };
 
@@ -86,6 +95,18 @@ function stopLivePolling() {
     window.clearInterval(liveTimer);
     liveTimer = null;
   }
+  if (knowledgeFollowupTimer) {
+    window.clearTimeout(knowledgeFollowupTimer);
+    knowledgeFollowupTimer = null;
+  }
+}
+
+function scheduleKnowledgeFollowup() {
+  if (knowledgeFollowupTimer) return;
+  knowledgeFollowupTimer = window.setTimeout(() => {
+    knowledgeFollowupTimer = null;
+    if (currentSummary && !document.hidden) loadKnowledge({ silent: true });
+  }, 1500);
 }
 
 function startLivePolling() {
@@ -100,6 +121,15 @@ function renderLogin(message = "") {
   stopLivePolling();
   liveEnabled = true;
   currentSummary = null;
+  currentKnowledge = null;
+  knowledgeSignatureValue = "";
+  knowledgeDraftDirty = false;
+  knowledgeNotice = "";
+  knowledgeError = "";
+  if (knowledgeApp) {
+    knowledgeApp.hidden = true;
+    knowledgeApp.innerHTML = "";
+  }
   app.innerHTML = `<section class="research-panel research-reveal">
     <div class="admin-login">
       <p class="research-eyebrow">仅研究者可访问</p>
@@ -509,6 +539,7 @@ async function loadDashboard({ silent = false } = {}) {
     currentSummary = summary;
     lastUpdatedAt = new Date();
     renderOverview(summary);
+    await loadKnowledge({ silent });
     if (!liveTimer && liveEnabled) startLivePolling();
   } catch (error) {
     if (error.status === 401) {
@@ -531,3 +562,331 @@ document.addEventListener("visibilitychange", () => {
 });
 
 loadDashboard();
+
+/* --------------------------------------------------------------------------
+   知识来源核对与发布：与匿名研究看板分开渲染，轮询不会覆盖正在编辑的审核表单。
+   -------------------------------------------------------------------------- */
+
+function fmtKnowledgeTime(value, fallback = "尚未检查") {
+  if (!value) return fallback;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return fallback;
+  return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+function knowledgeStatusLabel(status) {
+  return {
+    pending: "待人工核对",
+    unchanged: "已核对",
+    ignored: "已核对忽略",
+    error: "暂时无法访问",
+    unverified: "尚未核对",
+  }[status] || "尚未核对";
+}
+
+function knowledgeDiffHtml(diff) {
+  const lines = String(diff || "").split("\n").slice(0, 140);
+  if (!lines.length || (lines.length === 1 && !lines[0])) {
+    return '<p class="admin-small">页面标题或正文结构发生变化，但提取出的文字差异不明显；请点开官网原文人工核对。</p>';
+  }
+  return lines.map((line) => {
+    const tone = line.startsWith("+") ? "is-add" : line.startsWith("-") ? "is-del" : "is-context";
+    return `<span class="admin-kb-diff-line ${tone}">${esc(line || " ")}</span>`;
+  }).join("\n");
+}
+
+function showKnowledgeAlert(message, tone = "error") {
+  const alert = document.getElementById("knowledgeAlert");
+  if (!alert) return;
+  alert.hidden = !message;
+  alert.className = `admin-kb-alert is-${tone}`;
+  alert.textContent = message || "";
+}
+
+function renderKnowledgeAdmin(overview) {
+  if (!knowledgeApp) return;
+  const knowledge = overview.knowledge || {};
+  const counts = overview.counts || knowledge.counts || {};
+  const pending = Array.isArray(overview.pending) ? overview.pending : [];
+  const sources = Array.isArray(overview.sources) ? overview.sources : [];
+  const releases = Array.isArray(overview.releases) ? overview.releases : [];
+  const schedule = overview.schedule || {};
+  const progress = overview.progress || null;
+  const interval = Number(schedule.intervalMinutes) || 0;
+  const scheduleText = schedule.enabled
+    ? `实例运行时每 ${interval >= 60 && interval % 60 === 0 ? `${interval / 60} 小时` : `${interval} 分钟`}检查一次`
+    : "未启用进程内定时检查";
+  const alertMessage = knowledgeError || knowledgeNotice;
+  const alertTone = knowledgeError ? "error" : "success";
+  const running = Boolean(overview.running);
+
+  const field = (pendingItem, name, label, value, { multiline = false, wide = false, maxlength = 140, hint = "", type = "text", placeholder = "" } = {}) => {
+    const id = `kb-${pendingItem.sourceId}-${name}`;
+    const attrs = `id="${id}" data-knowledge-field="${name}" maxlength="${maxlength}" ${placeholder ? `placeholder="${esc(placeholder)}"` : ""}`;
+    const control = multiline
+      ? `<textarea ${attrs} rows="${name === "reviewNote" ? 2 : 3}">${esc(value)}</textarea>`
+      : `<input ${attrs} type="${type}" value="${esc(value)}" autocomplete="off">`;
+    return `<label class="admin-kb-field${wide ? " admin-kb-field-wide" : ""}" for="${id}"><span>${label}</span>${control}${hint ? `<small>${hint}</small>` : ""}</label>`;
+  };
+
+  const pendingCards = pending.map((item) => {
+    const linked = item.linked || {};
+    const publishedNote = item.published?.reviewNote || item.reviewNote || "";
+    const currentPublished = item.published
+      ? `站内已发布版本 ${esc(item.published.version || "—")}，人工核对时间 ${esc(fmtKnowledgeTime(item.published.verifiedAt))}。`
+      : "该来源尚未经过人工发布，当前显示的是仓库基础版本。";
+    return `<article class="admin-kb-pending" data-pending-source="${esc(item.sourceId)}">
+      <div class="admin-kb-pending-head">
+        <div>
+          <span class="admin-kb-status is-pending">待人工核对</span>
+          <h3>${esc(item.title)}</h3>
+          <p class="admin-small">${esc(item.sourceId)} · ${esc(item.publisher)} · ${esc(item.type)} · 发布日期 ${esc(item.date)}</p>
+          <p class="admin-small">发现变化 ${esc(fmtKnowledgeTime(item.detectedAt))} · 官网 HTTP ${esc(item.httpStatus ?? "—")} · ${esc(item.kind || "页面")} · 关联 ${Number(linked.hazards) || 0} 类灾害 / ${Number(linked.levels) || 0} 个分级 / ${Number(linked.faqs) || 0} 条专题</p>
+        </div>
+        <a class="research-btn research-btn-secondary admin-link-btn" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">打开官网原文</a>
+      </div>
+      <div class="admin-kb-diff-wrap">
+        <h4>自动提取的官网正文差异 <small>${esc(item.pageTitle || "未读取到网页标题")}</small></h4>
+        <pre class="admin-kb-diff" tabindex="0" aria-label="官网正文差异">${knowledgeDiffHtml(item.diff)}</pre>
+        <p class="admin-small">差异只用于人工核对，不会直接显示在问答或来源页。${currentPublished}</p>
+      </div>
+      <div class="admin-kb-form" role="group" aria-label="核对并编辑来源信息">
+        ${field(item, "title", "来源标题（最多 180 字）", item.title, { maxlength: 180 })}
+        ${field(item, "publisher", "发布机构（最多 140 字）", item.publisher)}
+        ${field(item, "date", "发布日期（YYYY、YYYY-MM 或 YYYY-MM-DD）", item.date, { maxlength: 20, placeholder: "YYYY-MM-DD" })}
+        ${field(item, "type", "来源类型（最多 140 字）", item.type)}
+        ${field(item, "usage", "在本工具中的用途（最多 320 字）", item.usage, { multiline: true, wide: true, maxlength: 320 })}
+        ${field(item, "reviewNote", "核对更新说明（最多 600 字，可留空）", publishedNote, { multiline: true, wide: true, maxlength: 600, placeholder: "例如：官网更新了暴雨预警防御指南，已核对与现有回答的避险建议一致。" })}
+      </div>
+      <p class="admin-small">核对说明会显示在这条来源卡片上，并附在引用该来源的相关回答的“提醒”中；发布日期与标签修改也会随新版本生效。</p>
+      <div class="admin-kb-actions">
+              <button class="research-btn research-btn-primary" type="button" data-approve-source="${esc(item.sourceId)}" ${running ? "disabled" : ""}>通过并发布</button>
+              <button class="research-btn research-btn-secondary" type="button" data-reject-source="${esc(item.sourceId)}" ${running ? "disabled" : ""}>不采用，忽略本次变化</button>
+        <span class="admin-small">通过后会立即热更新线上知识，无需重新部署。</span>
+      </div>
+    </article>`;
+  }).join("");
+
+  const sourceRows = sources.map((source) => {
+    const status = source.status || "unverified";
+    const verified = source.verifiedAt ? ` · 人工发布 ${esc(fmtKnowledgeTime(source.verifiedAt))}` : "";
+    const errorText = status === "error" && source.lastCheckError ? `<div class="admin-kb-source-error">${esc(source.lastCheckError)}</div>` : "";
+    const published = source.sourceRevision || source.verifiedAt ? ` · 当前来源修订 ${esc(source.sourceRevision || "—")}` : "";
+    return `<li class="admin-kb-source-row">
+      <div class="admin-kb-source-main">
+        <strong>${esc(source.title)}</strong>
+        <span class="admin-small">${esc(source.id)} · ${esc(source.publisher)} · 关联 ${Number(source.linked?.hazards) || 0} 类灾害 / ${Number(source.linked?.faqs) || 0} 条专题</span>
+        <span class="admin-small">最近检查 ${esc(fmtKnowledgeTime(source.checkedAt))}${verified}${published}</span>
+        ${errorText}
+      </div>
+      <div class="admin-kb-source-side">
+        <span class="admin-kb-status is-${esc(status)}">${esc(knowledgeStatusLabel(status))}</span>
+        <button class="admin-live-toggle" type="button" data-check-source="${esc(source.id)}" ${running ? "disabled" : ""}>检查此来源</button>
+      </div>
+    </li>`;
+  }).join("");
+
+  const lastRun = overview.lastRun;
+  const lastRunText = lastRun?.finishedAt
+    ? `${fmtKnowledgeTime(lastRun.finishedAt)} 完成 ${Number(lastRun.checked) || 0} 个来源：${Number(lastRun.changed) || 0} 条有变化、${Number(lastRun.baseline) || 0} 条建立基线、${Number(lastRun.failed) || 0} 条暂时无法访问`
+    : "尚未完成过自动核对";
+
+  knowledgeApp.innerHTML = `<section class="research-panel admin-kb-panel research-reveal">
+    <div class="admin-head admin-kb-head">
+      <div>
+        <p class="research-eyebrow">知识库维护 · 先审核，后发布</p>
+        <h1>知识来源核对与发布</h1>
+        <p>定期检查白名单内的官方来源并保存差异；只有人工审核通过的更新才会热更新到问答与来源页。</p>
+        <div class="admin-livebar">
+          <span class="admin-kb-pill">线上版本 <b>${esc(knowledge.version || "—")}</b></span>
+          <span class="admin-small">${esc(scheduleText)}${overview.nextScheduledAt ? ` · 下次预计 ${esc(fmtKnowledgeTime(overview.nextScheduledAt))}` : ""}</span>
+        </div>
+      </div>
+      <div class="admin-toolbar">
+        <button class="research-btn research-btn-primary" id="knowledgeCheckBtn" type="button" ${running ? "disabled" : ""}>${running ? "正在检查…" : "立即检查全部来源"}</button>
+        <button class="research-btn research-btn-secondary" id="knowledgeRefreshBtn" type="button">刷新状态</button>
+      </div>
+    </div>
+    <div id="knowledgeAlert" class="admin-kb-alert is-${alertTone}" role="status" aria-live="polite"${alertMessage ? "" : " hidden"}>${esc(alertMessage)}</div>
+    ${running ? `<div class="admin-kb-progress" role="status"><span class="research-spinner" aria-hidden="true"></span><div><strong>正在检查官网来源…</strong><p>${progress ? `已检查 ${Number(progress.done) || 0} / ${Number(progress.total) || 0} 个 · 正在读取 ${esc(progress.currentSourceId || "…")}` : "正在准备检查…"}</p></div></div>` : ""}
+    <div class="admin-kpis admin-kb-kpis">
+      <div class="admin-kpi"><span>待人工核对</span><strong>${pending.length}</strong><small>需人工决定是否发布</small></div>
+      <div class="admin-kpi"><span>已发布人工更新</span><strong>${Number(knowledge.approvedSourceCount) || 0}</strong><small>已进入线上知识版本</small></div>
+      <div class="admin-kpi"><span>链接目前正常</span><strong>${Number(counts.normal) || 0}</strong><small>本次核对其余状态见下表</small></div>
+      <div class="admin-kpi"><span>暂时无法访问</span><strong>${Number(counts.error) || 0}</strong><small>网络失败或官网不可达，保留原内容</small></div>
+    </div>
+    <p class="admin-small admin-kb-runline">最近一次检查：${esc(lastRunText)}。${esc(schedule.note || "")}</p>
+    <h2 class="admin-section-title">待人工核对 <small>${pending.length ? `${pending.length} 条官网变化等待核对` : "没有待审核的变化"}</small></h2>
+    ${pending.length ? pendingCards : '<p class="admin-kb-empty">目前没有待人工核对的官网变化。自动检查只建立比较基线或保存差异，不会直接改写线上回答；发现更新后会出现在这里。</p>'}
+    <details class="admin-details admin-kb-sources"${pending.length ? "" : " open"}>
+      <summary>查看全部 ${sources.length} 个来源的核对记录（已核对 ${Number(counts.normal) || 0} · 待核对 ${Number(counts.pending) || 0} · 已忽略 ${Number(counts.ignored) || 0} · 暂不可访问 ${Number(counts.error) || 0} · 尚未核对 ${Number(counts.unverified) || 0}）</summary>
+      <ul class="admin-kb-source-list">${sourceRows || '<li class="admin-small">暂无来源记录。</li>'}</ul>
+    </details>
+    ${releases.length ? `<details class="admin-details admin-kb-releases-wrap">
+      <summary>最近发布记录（${releases.length} 条，按发布时间从新到旧）</summary>
+      <ul class="admin-kb-releases">${releases.map((release) => `<li><b>${esc(release.version)}</b><span>${esc(fmtKnowledgeTime(release.publishedAt))} · ${esc(release.publishedBy || "admin")} · ${esc(release.summary || "发布来源更新")}</span></li>`).join("")}</ul>
+    </details>` : ""}
+    <p class="research-note">这里维护的是科普知识与公开来源信息，不抓取、也不发布实时天气或预警。实例休眠时进程内定时检查会暂停，可通过外部定时任务调用检查接口；实时预警仍以官方发布为准。</p>
+  </section>`;
+}
+
+function knowledgeOverviewSignature(overview) {
+  return JSON.stringify({
+    knowledge: overview.knowledge,
+    running: overview.running,
+    progress: overview.progress,
+    lastRun: overview.lastRun,
+    nextScheduledAt: overview.nextScheduledAt,
+    pending: (overview.pending || []).map((item) => ({ id: item.id, sourceId: item.sourceId, detectedAt: item.detectedAt, newHash: item.newHash })),
+    latestRelease: (overview.releases || [])[0]?.version || null,
+  });
+}
+
+async function loadKnowledge({ silent = false, force = false } = {}) {
+  if (!knowledgeApp || !currentSummary) return;
+  if (knowledgeLoading) return;
+  const active = document.activeElement;
+  const editing = knowledgeDraftDirty || (active && knowledgeApp.contains(active) && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName));
+  if (silent && editing && !force) return;
+  knowledgeLoading = true;
+  let keepFollowing = false;
+  try {
+    const overview = await api("/api/knowledge/admin/overview");
+    keepFollowing = Boolean(overview.running);
+    const signature = knowledgeOverviewSignature(overview);
+    currentKnowledge = overview;
+    knowledgeError = "";
+    if (!knowledgeApp.hidden && !force && signature === knowledgeSignatureValue) {
+      showKnowledgeAlert(knowledgeNotice, "success");
+      return;
+    }
+    knowledgeSignatureValue = signature;
+    knowledgeApp.hidden = false;
+    renderKnowledgeAdmin(overview);
+  } catch (error) {
+    if (error.status === 401) {
+      stopLivePolling();
+      currentSummary = null;
+      renderLogin();
+      return;
+    }
+    knowledgeError = error.message || "知识来源状态暂时无法加载。";
+    if (currentKnowledge) {
+      showKnowledgeAlert(knowledgeError, "error");
+    } else {
+      knowledgeApp.hidden = false;
+      knowledgeApp.innerHTML = `<section class="research-panel research-reveal">
+        <div class="admin-head">
+          <div><p class="research-eyebrow">知识库维护</p><h1>知识来源核对与发布</h1><p>暂时无法读取知识来源更新状态。</p></div>
+          <div class="admin-toolbar"><button class="research-btn research-btn-secondary" id="knowledgeRefreshBtn" type="button">重试</button></div>
+        </div>
+        <p class="admin-error" role="alert">${esc(error.message || "请稍后再试。")}</p>
+      </section>`;
+    }
+  } finally {
+    knowledgeLoading = false;
+    if (keepFollowing) scheduleKnowledgeFollowup();
+  }
+}
+
+async function refreshKnowledgeNow({ force = true } = {}) {
+  knowledgeNotice = "";
+  knowledgeError = "";
+  await loadKnowledge({ silent: false, force });
+}
+
+async function triggerKnowledgeCheck(sourceId = null) {
+  if (knowledgeActionBusy) return;
+  knowledgeActionBusy = true;
+  knowledgeNotice = "";
+  knowledgeError = "";
+  try {
+    const result = await api("/api/knowledge/admin/check", { method: "POST", body: sourceId ? { sourceId } : {} });
+    knowledgeNotice = result.message || (result.started ? "已开始检查官网来源，结果会在这里更新。" : "已有检查正在运行，请稍候。");
+    knowledgeDraftDirty = false;
+    await loadKnowledge({ force: true });
+  } catch (error) {
+    if (error.status === 401) {
+      stopLivePolling();
+      currentSummary = null;
+      renderLogin();
+      return;
+    }
+    knowledgeError = error.message || "检查没有启动，请稍后再试。";
+    if (currentKnowledge) showKnowledgeAlert(knowledgeError, "error");
+  } finally {
+    knowledgeActionBusy = false;
+  }
+}
+
+async function submitKnowledgeDecision(sourceId, action, button) {
+  if (!sourceId || knowledgeActionBusy) return;
+  const card = button.closest("[data-pending-source]");
+  const values = {};
+  card?.querySelectorAll("[data-knowledge-field]").forEach((input) => {
+    values[input.dataset.knowledgeField] = input.value.trim();
+  });
+  const payload = {
+    title: values.title || "",
+    publisher: values.publisher || "",
+    date: values.date || "",
+    type: values.type || "",
+    usage: values.usage || "",
+    note: values.reviewNote || "",
+  };
+  const label = payload.title || sourceId;
+  if (action === "approve") {
+    if (!window.confirm(`确认通过并发布“${label}”的核对更新？\n\n发布后会立即热更新线上问答与来源页，并把核对说明附在相关回答里。`)) return;
+  } else if (!window.confirm(`确认忽略“${label}”的本次官网变化？\n\n线上知识不会改动，下次检查会以新官网内容作为比较基线。`)) return;
+  knowledgeActionBusy = true;
+  button.disabled = true;
+  try {
+    const result = action === "approve"
+      ? await api(`/api/knowledge/admin/pending/${encodeURIComponent(sourceId)}/approve`, { method: "POST", body: payload })
+      : await api(`/api/knowledge/admin/pending/${encodeURIComponent(sourceId)}/reject`, { method: "POST", body: { note: payload.note } });
+    knowledgeNotice = result?.message || (action === "approve" ? "已发布并热更新。" : "已忽略本次变化。");
+    knowledgeError = "";
+    knowledgeDraftDirty = false;
+    await loadKnowledge({ force: true });
+  } catch (error) {
+    if (error.status === 401) {
+      stopLivePolling();
+      currentSummary = null;
+      renderLogin();
+      return;
+    }
+    knowledgeError = error.message || "操作没有完成，请检查填写内容后重试。";
+    showKnowledgeAlert(knowledgeError, "error");
+    button.disabled = false;
+  } finally {
+    knowledgeActionBusy = false;
+  }
+}
+
+if (knowledgeApp) {
+  knowledgeApp.addEventListener("input", (event) => {
+    if (event.target.closest("[data-knowledge-field]")) knowledgeDraftDirty = true;
+  });
+  knowledgeApp.addEventListener("click", async (event) => {
+    const target = event.target.closest("button");
+    if (!target) return;
+    if (target.id === "knowledgeRefreshBtn") {
+      if (knowledgeDraftDirty && !window.confirm("刷新会丢弃尚未提交的审核修改，继续刷新吗？")) return;
+      knowledgeDraftDirty = false;
+      target.disabled = true;
+      try {
+        await refreshKnowledgeNow();
+      } finally {
+        target.disabled = false;
+      }
+    } else if (target.id === "knowledgeCheckBtn") {
+      await triggerKnowledgeCheck();
+    } else if (target.dataset.checkSource) {
+      await triggerKnowledgeCheck(target.dataset.checkSource);
+    } else if (target.dataset.approveSource) {
+      await submitKnowledgeDecision(target.dataset.approveSource, "approve", target);
+    } else if (target.dataset.rejectSource) {
+      await submitKnowledgeDecision(target.dataset.rejectSource, "reject", target);
+    }
+  });
+}
