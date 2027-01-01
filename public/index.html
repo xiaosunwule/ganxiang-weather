@@ -416,9 +416,36 @@
       <span>© 2026 赣象卫士 · 气象科普</span>
       <span>部分 AI 生成 · 仅用于科普与避险教育</span>
     </div>
-  </footer>
+</footer>
 
-  <dialog class="action-dialog" id="actionCardDialog" aria-labelledby="actionCardDialogTitle" aria-describedby="actionCardDialogDesc">
+<nav class="gx-mobile-dock" aria-label="手机端功能模块">
+  <button type="button" class="gx-dock-item is-active" data-mobile-module-target="home" aria-pressed="true">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 11.2 12 4l8.5 7.2V20a1 1 0 0 1-1 1h-5v-6h-5v6h-5a1 1 0 0 1-1-1z"/></svg>
+    <span>首页</span>
+  </button>
+  <button type="button" class="gx-dock-item" data-mobile-module-target="understand" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8.5 6 3.5-6 3.5z"/></svg>
+    <span>先看懂</span>
+  </button>
+  <button type="button" class="gx-dock-item" data-mobile-module-target="ask" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h16v11H9l-5 4z"/><path d="M8 10h8M8 13h5"/></svg>
+    <span>智能问答</span>
+  </button>
+  <button type="button" class="gx-dock-item" data-mobile-module-target="signals" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 21 20H3z"/><path d="M12 9v5M12 17v.2"/></svg>
+    <span>预警信号</span>
+  </button>
+  <button type="button" class="gx-dock-item" data-mobile-module-target="cities" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z"/><circle cx="12" cy="10" r="2.3"/></svg>
+    <span>城市风险</span>
+  </button>
+  <button type="button" class="gx-dock-item" data-mobile-module-target="sources" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5c3-1 5.5-.5 8 1 2.5-1.5 5-2 8-1v13c-3-1-5.5-.5-8 1-2.5-1.5-5-2-8-1z"/><path d="M12 6.5v13"/></svg>
+    <span>知识来源</span>
+  </button>
+</nav>
+
+<dialog class="action-dialog" id="actionCardDialog" aria-labelledby="actionCardDialogTitle" aria-describedby="actionCardDialogDesc">
     <div class="action-dialog-shell">
       <header class="action-dialog-head">
         <div>

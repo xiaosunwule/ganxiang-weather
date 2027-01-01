@@ -24,6 +24,7 @@ import { getLLMConfig, askLLM, LLMError } from "./lib/llm.js";
 import { createResearchRouter } from "./lib/research/router.js";
 import { createResearchService } from "./lib/research/service.js";
 import { createPostgresResearchStore } from "./lib/research/store.js";
+import { createSpeechService, normalizeSpeechText, SpeechBusyError, SPEECH_MAX_CHARS } from "./lib/speech.js";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "public");
@@ -180,7 +181,8 @@ function securityHeaders(contentType = "") {
       "img-src 'self' data:",
       "font-src 'self'",
       "connect-src 'self'",
-      "media-src 'self'",
+      // 自然语音在浏览器内以短时 object URL 播放；不开放远程媒体或内联脚本。
+      "media-src 'self' blob:",
       "object-src 'none'",
       "base-uri 'none'",
       "form-action 'self'",
@@ -322,11 +324,14 @@ export function createApp({
   logger = console,
   researchService = null,
   maxConcurrentAsks: askConcurrencyLimit = Number(process.env.MAX_CONCURRENT_ASKS) || 100,
+  speechService = createSpeechService(),
+  speechRateLimit = Number(process.env.SPEECH_RATE_LIMIT_PER_MINUTE) || 20,
 } = {}) {
   const docs = buildDocuments({ hazards: data.hazards, faqs: data.faqs });
   const index = new BM25Index(docs);
   const defaultCity = data.cities[0];
   const requestBuckets = new Map();
+  const speechBuckets = new Map();
   const stats = knowledgeStats(data);
   const researchRouter = createResearchRouter({ service: researchService, readJsonBody, sendJson, sendText, logger });
   const maxConcurrentAsks = Math.max(1, Number(askConcurrencyLimit) || 100);
@@ -415,6 +420,81 @@ export function createApp({
       }
     }
     return true;
+  }
+
+  function allowSpeechRate(req) {
+    if (!speechRateLimit || speechRateLimit <= 0) return true;
+    const forwarded = process.env.TRUST_PROXY === "1" ? String(req.headers["x-forwarded-for"] || "").split(",")[0].trim() : "";
+    const ip = forwarded || req.socket.remoteAddress || "unknown";
+    const id = clientKey(req);
+    const now = Date.now();
+    const limits = id
+      ? [[`client:${id}`, speechRateLimit], [`ip:${ip}`, Math.max(speechRateLimit * 30, 600)]]
+      : [[`ip:${ip}`, speechRateLimit]];
+    for (const [key, limit] of limits) {
+      const recent = (speechBuckets.get(key) || []).filter((time) => now - time < 60000);
+      if (recent.length >= limit) {
+        speechBuckets.set(key, recent);
+        return false;
+      }
+    }
+    for (const [key] of limits) {
+      const recent = (speechBuckets.get(key) || []).filter((time) => now - time < 60000);
+      recent.push(now);
+      speechBuckets.set(key, recent);
+    }
+    if (speechBuckets.size > 3000) {
+      for (const [key, times] of speechBuckets) {
+        if (!times.length || now - times[times.length - 1] > 60000) speechBuckets.delete(key);
+      }
+    }
+    return true;
+  }
+
+  async function handleSpeech(req, res) {
+    if (!allowSpeechRate(req)) {
+      sendJson(res, 429, {
+        error: { code: "speech_rate_limited", message: "朗读请求太频繁了，请稍等一会儿，或使用系统朗读。" },
+      }, { "Retry-After": "10" });
+      return;
+    }
+    let body;
+    try {
+      body = await readJsonBody(req, 12288);
+    } catch (error) {
+      sendJson(res, error.statusCode || 400, {
+        error: { code: error.code || "bad_request", message: error.message || "请求无效" },
+      });
+      return;
+    }
+    const text = normalizeSpeechText(body.text, SPEECH_MAX_CHARS);
+    if (!text) {
+      sendJson(res, 400, {
+        error: { code: "invalid_speech_text", message: `朗读文本需为 1–${SPEECH_MAX_CHARS} 个字。` },
+      });
+      return;
+    }
+    try {
+      const audio = await speechService.speak(text);
+      res.writeHead(200, {
+        ...securityHeaders("audio/mpeg"),
+        "Content-Length": audio.length,
+        "Cache-Control": "private, max-age=300",
+        "X-Speech-Voice": "xiaoxiao",
+      });
+      res.end(audio);
+    } catch (error) {
+      if (error instanceof SpeechBusyError || error?.name === "SpeechBusyError") {
+        sendJson(res, 503, {
+          error: { code: "speech_busy", message: "当前朗读人数较多，请稍后再试，或先用系统朗读。" },
+        }, { "Retry-After": "4" });
+        return;
+      }
+      logger.warn?.(`[speech] unavailable code=${error?.code || error?.name || "unknown"} message=${String(error?.message || "").slice(0, 140)}`);
+      sendJson(res, 502, {
+        error: { code: "speech_unavailable", message: "自然语音暂时不可用，已为你准备系统朗读。" },
+      });
+    }
   }
 
   async function handleAsk(req, res) {
@@ -749,6 +829,20 @@ export function createApp({
       return;
     }
 
+    if (url.pathname === "/api/speech") {
+      if (req.method !== "POST") {
+        sendJson(res, 405, { error: { code: "method_not_allowed", message: "请使用 POST。" } }, { Allow: "POST" });
+        return;
+      }
+      const contentType = String(req.headers["content-type"] || "");
+      if (!contentType.toLowerCase().includes("application/json")) {
+        sendJson(res, 415, { error: { code: "unsupported_media_type", message: "请求体必须是 application/json。" } });
+        return;
+      }
+      await handleSpeech(req, res);
+      return;
+    }
+
     if (url.pathname.startsWith("/api/")) {
       sendJson(res, 404, { error: { code: "not_found", message: "接口不存在。" } });
       return;
@@ -790,7 +884,7 @@ export function createApp({
   });
   server.requestTimeout = 45000;
   server.headersTimeout = 15000;
-  return { server, data, docs, index, config, stats };
+  return { server, data, docs, index, config, stats, speechService };
 }
 
 async function main() {

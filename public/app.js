@@ -91,6 +91,7 @@ const browserClientId = getBrowserClientId();
 const state = {
   catalog: null,
   cityId: null,
+  mobileModule: 'home',
   messages: [],
   busy: false,
   error: null,
@@ -98,10 +99,14 @@ const state = {
   selectedLevelKey: 'red',
   showAllSources: false,
   speakingMessageId: null,
+  speechAudio: null,
+  speechAudioUrl: null,
+  speechRequest: null,
   actionCard: { messageId: null, role: 'family', card: null, returnFocus: null },
   largeText: storage.get('gx-large-text') === '1',
   voiceRecognition: null,
   voiceListening: false,
+  voicePreparing: false,
   toastTimer: null,
 };
 
@@ -150,6 +155,7 @@ async function init() {
   bindStaticEvents();
   setupExplainerVideo();
   setupVoiceInput();
+  setupMobileModules();
   renderInitialLoading();
   try {
     const response = await fetch('/api/catalog', { headers: { Accept: 'application/json' } });
@@ -979,9 +985,51 @@ function speechTextFor(message) {
     .trim();
 }
 
+function speechChunks(text, maxLength = 850) {
+  const pieces = String(text || '').match(/[^。！？；\n]+[。！？；]?/g) || [];
+  const chunks = [];
+  let current = '';
+  for (const piece of pieces) {
+    const clean = piece.trim();
+    if (!clean) continue;
+    if (current && Array.from(current + clean).length > maxLength) {
+      chunks.push(current);
+      current = '';
+    }
+    if (Array.from(clean).length > maxLength) {
+      const chars = Array.from(clean);
+      while (chars.length) chunks.push(chars.splice(0, maxLength).join(''));
+    } else {
+      current += clean;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function releaseSpeechAudio() {
+  if (state.speechAudio) {
+    try {
+      state.speechAudio.onended = null;
+      state.speechAudio.onerror = null;
+      state.speechAudio.pause();
+      state.speechAudio.removeAttribute('src');
+    } catch { /* 音频已经释放 */ }
+    state.speechAudio = null;
+  }
+  if (state.speechAudioUrl) {
+    URL.revokeObjectURL(state.speechAudioUrl);
+    state.speechAudioUrl = null;
+  }
+}
+
 function cancelSpeech() {
-  if (!window.speechSynthesis) return;
-  try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+  if (state.speechRequest) {
+    state.speechRequest.abort();
+    state.speechRequest = null;
+  }
+  releaseSpeechAudio();
+  try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
   state.speakingMessageId = null;
   updateSpeechButtons();
 }
@@ -996,11 +1044,88 @@ function updateSpeechButtons() {
   });
 }
 
-function toggleSpeak(messageId) {
+function finishSpeech(messageId) {
+  if (state.speakingMessageId !== messageId) return;
+  state.speakingMessageId = null;
+  updateSpeechButtons();
+}
+
+function speakWithBrowser(messageId, text, { notice = false } = {}) {
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-    showToast('当前浏览器不支持语音朗读，可以试试复制文字');
+    finishSpeech(messageId);
+    showToast('当前浏览器不支持自然语音，也没有系统朗读；可以复制文字阅读');
     return;
   }
+  const utterance = new window.SpeechSynthesisUtterance(text);
+  utterance.lang = 'zh-CN';
+  utterance.rate = 0.96;
+  utterance.pitch = 1.03;
+  const voices = window.speechSynthesis.getVoices?.() || [];
+  const preferred = voices.find((voice) => /^zh-CN/i.test(voice.lang) && /Xiaoxiao|Xiaoyi|Natural|Online/i.test(voice.name))
+    || voices.find((voice) => /^zh-CN/i.test(voice.lang));
+  if (preferred) utterance.voice = preferred;
+  if (notice) showToast('自然语音刚才排队较多，已改用系统朗读');
+  utterance.onend = () => finishSpeech(messageId);
+  utterance.onerror = () => {
+    if (state.speakingMessageId === messageId) {
+      finishSpeech(messageId);
+      showToast('朗读没有成功，可以试试复制文字');
+    }
+  };
+  window.speechSynthesis.speak(utterance);
+}
+
+async function speakNaturally(messageId, chunks) {
+  const controller = new AbortController();
+  state.speechRequest = controller;
+  try {
+    for (const chunk of chunks) {
+      if (controller.signal.aborted || state.speakingMessageId !== messageId) return;
+      const response = await fetch('/api/speech', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+        body: JSON.stringify({ text: chunk }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        let message = '';
+        try { message = (await response.json())?.error?.message || ''; } catch { /* 可能是网关错误页 */ }
+        const error = new Error(message || '自然语音暂时不可用');
+        error.code = response.status;
+        throw error;
+      }
+      const blob = await response.blob();
+      if (controller.signal.aborted || state.speakingMessageId !== messageId) return;
+      const url = URL.createObjectURL(blob);
+      state.speechAudioUrl = url;
+      const audio = new Audio(url);
+      state.speechAudio = audio;
+      await new Promise((resolve, reject) => {
+        let settled = false;
+        const done = () => { if (!settled) { settled = true; resolve(); } };
+        audio.onended = done;
+        audio.onerror = () => { if (!settled) { settled = true; reject(new Error('音频播放失败')); } };
+        controller.signal.addEventListener('abort', () => {
+          try { audio.pause(); } catch { /* ignore */ }
+          done();
+        }, { once: true });
+        audio.play().catch((error) => {
+          if (!settled) { settled = true; reject(error); }
+        });
+      });
+      releaseSpeechAudio();
+    }
+    if (state.speechRequest === controller) state.speechRequest = null;
+    finishSpeech(messageId);
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === 'AbortError' || state.speakingMessageId !== messageId) return;
+    state.speechRequest = null;
+    releaseSpeechAudio();
+    speakWithBrowser(messageId, chunks.join(''), { notice: true });
+  }
+}
+
+function toggleSpeak(messageId) {
   const message = findMessage(messageId);
   if (!message?.answer) return;
   if (state.speakingMessageId === messageId) {
@@ -1008,26 +1133,15 @@ function toggleSpeak(messageId) {
     return;
   }
   cancelSpeech();
-  const utterance = new window.SpeechSynthesisUtterance(speechTextFor(message));
-  utterance.lang = 'zh-CN';
-  utterance.rate = 0.98;
-  utterance.pitch = 1;
-  utterance.onend = () => {
-    if (state.speakingMessageId === messageId) {
-      state.speakingMessageId = null;
-      updateSpeechButtons();
-    }
-  };
-  utterance.onerror = () => {
-    if (state.speakingMessageId === messageId) {
-      state.speakingMessageId = null;
-      updateSpeechButtons();
-      showToast('朗读没有成功，可以试试复制文字');
-    }
-  };
+  const text = speechTextFor(message);
+  if (!text) return;
   state.speakingMessageId = messageId;
   updateSpeechButtons();
-  window.speechSynthesis.speak(utterance);
+  if (!window.fetch || typeof Audio === 'undefined') {
+    speakWithBrowser(messageId, text);
+    return;
+  }
+  speakNaturally(messageId, speechChunks(text));
 }
 
 /* --------------------------------------------------------------------------
@@ -1062,6 +1176,8 @@ function setupExplainerVideo() {
    -------------------------------------------------------------------------- */
 
 const VoiceRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const VOICE_LANG = 'zh-CN';
+const localVoice = { availability: null, installing: false };
 
 function setVoiceStatus(message, tone = '') {
   if (!els.voiceStatus) return;
@@ -1081,16 +1197,60 @@ function applyVoiceButtonState(active) {
   if (label) label.textContent = active ? '停止' : '语音';
 }
 
-function voiceErrorMessage(code) {
+function voiceErrorMessage(code, { local = false } = {}) {
   if (code === 'not-allowed' || code === 'service-not-allowed') return '没有拿到麦克风权限，请在浏览器地址栏允许麦克风后重试，或直接打字。';
   if (code === 'audio-capture') return '没有找到可用的麦克风，请检查设备连接，或直接打字。';
   if (code === 'no-speech') return '没有听到声音，再点“语音”说一次，或直接打字。';
-  if (code === 'network') return '语音识别需要联网，请检查网络，或直接打字。';
+  if (code === 'network') {
+    return local
+      ? '本机识别刚才中断了，请再点“语音”试一次，或直接打字。'
+      : '刚才的语音识别没有连上，请稍后再试或直接打字；离线语音包准备好后会自动改用本机识别。';
+  }
   if (code === 'language-not-supported') return '当前浏览器的语音识别暂不支持中文，请直接用键盘输入。';
   return '语音没有识别成功，请再试一次，或直接打字。';
 }
 
-function toggleVoiceInput() {
+async function refreshLocalVoiceAvailability() {
+  if (!VoiceRecognition || typeof VoiceRecognition.available !== 'function') {
+    localVoice.availability = 'unavailable';
+    return localVoice.availability;
+  }
+  try {
+    localVoice.availability = await VoiceRecognition.available({ langs: [VOICE_LANG], processLocally: true });
+  } catch {
+    localVoice.availability = 'unavailable';
+  }
+  return localVoice.availability;
+}
+
+function prepareLocalVoicePack() {
+  if (!VoiceRecognition || typeof VoiceRecognition.install !== 'function' || localVoice.installing) return;
+  if (!['downloadable', 'downloading'].includes(localVoice.availability)) return;
+  localVoice.installing = true;
+  Promise.resolve()
+    .then(() => VoiceRecognition.install({ langs: [VOICE_LANG], processLocally: true }))
+    .then(() => refreshLocalVoiceAvailability())
+    .catch(() => {})
+    .finally(() => {
+      localVoice.installing = false;
+      if (localVoice.availability === 'available' && !state.voiceRecognition) {
+        setVoiceStatus('离线中文语音包已准备好，再次点“语音”就能用本机识别。', 'success');
+      }
+    });
+}
+
+async function chooseVoiceMode() {
+  if (!VoiceRecognition || typeof VoiceRecognition.available !== 'function') return false;
+  let availability = localVoice.availability;
+  if (!availability || availability === 'downloadable' || availability === 'downloading') {
+    availability = await refreshLocalVoiceAvailability();
+  }
+  if (availability === 'available') return true;
+  if (availability === 'downloadable') prepareLocalVoicePack();
+  return false;
+}
+
+async function toggleVoiceInput() {
   if (!VoiceRecognition) {
     setVoiceStatus('当前浏览器暂不支持语音输入，请直接用键盘输入。', 'error');
     return;
@@ -1104,23 +1264,43 @@ function toggleVoiceInput() {
     return;
   }
 
+  if (state.voicePreparing) return;
+  state.voicePreparing = true;
+  setVoiceStatus('正在准备语音输入…');
+  let useLocal = false;
+  try {
+    useLocal = await chooseVoiceMode();
+  } finally {
+    state.voicePreparing = false;
+  }
+  if (!useLocal && navigator.onLine === false) {
+    setVoiceStatus(
+      localVoice.installing
+        ? '离线语音包正在下载，现在还差一点。请连接网络等它装好，或先直接打字。'
+        : '现在没有连上网络，离线语音包还没准备好；联网打开一次页面会自动准备，或先直接打字。',
+      'error',
+    );
+    return;
+  }
+
   const recognition = new VoiceRecognition();
   state.voiceRecognition = recognition;
   state.voiceListening = true;
   const base = els.questionInput.value.replace(/\s+$/, '');
   let hasSpoken = false;
-  setVoiceStatus('正在打开麦克风…');
+  setVoiceStatus(useLocal ? '正在启用本机离线识别…' : (localVoice.installing ? '正在准备离线语音包，本次先为你识别…' : '正在打开麦克风…'));
   applyVoiceButtonState(true);
   try {
-    recognition.lang = 'zh-CN';
+    recognition.lang = VOICE_LANG;
     recognition.continuous = false;
     recognition.interimResults = true;
     recognition.maxAlternatives = 1;
+    recognition.processLocally = useLocal;
   } catch { /* 使用浏览器默认值 */ }
 
   recognition.onstart = () => {
     if (state.voiceRecognition !== recognition) return;
-    setVoiceStatus('正在听… 说完会自动填入，或再点一次“停止”。', 'listening');
+    setVoiceStatus(useLocal ? '正在本机离线识别… 说完会自动填入，再点一次“停止”可结束。' : '正在听… 说完会自动填入，或再点一次“停止”。', 'listening');
   };
 
   recognition.onresult = (event) => {
@@ -1132,7 +1312,7 @@ function toggleVoiceInput() {
     els.questionInput.dispatchEvent(new Event('input', { bubbles: true }));
     const { hasInterim } = speechResultState(event.results);
     if (hasInterim) {
-      setVoiceStatus('正在听… 识别到的内容已填入，请确认后发送。', 'listening');
+      setVoiceStatus(useLocal ? '正在本机识别… 内容已填入，请确认后发送。' : '正在听… 识别到的内容已填入，请确认后发送。', 'listening');
     }
   };
 
@@ -1142,7 +1322,7 @@ function toggleVoiceInput() {
     state.voiceListening = false;
     state.voiceRecognition = null;
     applyVoiceButtonState(false);
-    const message = voiceErrorMessage(event.error);
+    const message = voiceErrorMessage(event.error, { local: useLocal });
     setVoiceStatus(message, 'error');
     announce(message);
   };
@@ -1153,7 +1333,7 @@ function toggleVoiceInput() {
     state.voiceRecognition = null;
     applyVoiceButtonState(false);
     if (hasSpoken && els.questionInput.value.trim() !== base.trim()) {
-      setVoiceStatus('已识别并填入输入框，请核对是否有同音字，确认后发送。', 'success');
+      setVoiceStatus(useLocal ? '已在本机离线识别并填入，请核对是否有同音字，确认后发送。' : '已识别并填入输入框，请核对是否有同音字，确认后发送。', 'success');
       announce('语音输入已填入输入框，请确认后发送');
     } else {
       setVoiceStatus('没有听清，再点“语音”说一次，或直接打字。', 'error');
@@ -1199,8 +1379,66 @@ function applyLargeText(enabled, { save = true, announceChange = true } = {}) {
   }
 }
 
+const MOBILE_MODULES = new Set(['home', 'understand', 'ask', 'signals', 'cities', 'sources']);
+
+function isMobileLayout() {
+  return window.matchMedia('(max-width: 760px)').matches;
+}
+
+function showMobileModule(module, { scroll = false, updateHash = true } = {}) {
+  if (!MOBILE_MODULES.has(module)) return;
+  state.mobileModule = module;
+  const main = document.querySelector('main');
+  if (main) main.dataset.mobileModule = module;
+  document.querySelectorAll('[data-mobile-module-target]').forEach((button) => {
+    const active = button.dataset.mobileModuleTarget === module;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  if (!isMobileLayout()) return;
+  // 手机一次只看一个模块：离开“先看懂”时暂停视频，避免声音留在别的页面。
+  if (module !== 'understand' && els.explainerVideo && !els.explainerVideo.paused) {
+    els.explainerVideo.pause();
+  }
+  if (scroll) window.scrollTo({ top: 0, behavior: 'auto' });
+  if (updateHash) {
+    const target = module === 'home' ? 'top' : module;
+    if (window.location.hash !== `#${target}`) window.history.replaceState(null, '', `#${target}`);
+  }
+}
+
+function setupMobileModules() {
+  const fromHash = () => {
+    const id = window.location.hash.replace(/^#/, '');
+    if (id === 'top' || !id) return 'home';
+    return MOBILE_MODULES.has(id) ? id : 'home';
+  };
+  showMobileModule(fromHash(), { scroll: false, updateHash: false });
+  // Capture first so the desktop-style anchor scrolling in navbar.js cannot race
+  // with mobile module switching when a quick-menu link points at a hidden module.
+  document.addEventListener('click', (event) => {
+    if (!isMobileLayout() || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const dockButton = event.target.closest('[data-mobile-module-target]');
+    if (dockButton) {
+      event.preventDefault();
+      showMobileModule(dockButton.dataset.mobileModuleTarget, { scroll: true });
+      return;
+    }
+    const link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    const id = link.getAttribute('href').slice(1);
+    const module = id === 'top' ? 'home' : (MOBILE_MODULES.has(id) ? id : null);
+    if (!module) return;
+    event.preventDefault();
+    showMobileModule(module, { scroll: true });
+  }, true);
+}
+
 function scrollToAsk() {
-  document.getElementById('ask')?.scrollIntoView({ behavior: prefersReduced() ? 'auto' : 'smooth', block: 'start' });
+  if (isMobileLayout()) showMobileModule('ask', { scroll: false });
+  window.requestAnimationFrame(() => {
+    document.getElementById('ask')?.scrollIntoView({ behavior: prefersReduced() ? 'auto' : 'smooth', block: 'start' });
+  });
 }
 
 function bindStaticEvents() {

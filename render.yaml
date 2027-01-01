@@ -21,6 +21,16 @@ services:
         value: "3000"
       - key: MAX_CONCURRENT_ASKS
         value: "100"
+      - key: SPEECH_VOICE
+        value: zh-CN-XiaoxiaoNeural
+      - key: SPEECH_RATE_LIMIT_PER_MINUTE
+        value: "20"
+      - key: SPEECH_MAX_CONCURRENT
+        value: "4"
+      - key: SPEECH_MAX_QUEUE
+        value: "24"
+      - key: SPEECH_CACHE_MB
+        value: "24"
       - key: RESEARCH_DB_POOL_MAX
         value: "5"
       - key: RESEARCH_DB_CONNECTION_TIMEOUT_MS
